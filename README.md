@@ -163,10 +163,3 @@ not a finished product with a version-1.0 stamp on it. Connecting external
 tool servers (MCP) is the next natural step on top of the tool-calling
 groundwork already in place.
 
-## License
-
-MIT — see [`LICENSE`](LICENSE).
-
-## Author
-
-Nipun Kumar
