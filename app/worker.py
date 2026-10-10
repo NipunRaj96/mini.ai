@@ -6,7 +6,7 @@ from arq.connections import RedisSettings
 from app.core.config import get_settings
 from app.db.session import async_session_factory
 from app.modules.actions.service import execute_action
-from app.modules.docs.embedder import FastEmbedEmbedder
+from app.modules.chat.turn import get_docs_embedder
 from app.modules.docs.service import ingest_document
 from app.modules.routines.runner import run_due_routines, run_routine
 
@@ -31,15 +31,11 @@ async def ping(ctx) -> str:
     return "pong"
 
 
-_embedder: FastEmbedEmbedder | None = None
-
-
 async def process_document(ctx, document_id: str, raw_bytes: bytes, content_type: str) -> None:
-    global _embedder
-    if _embedder is None:  # loading the ONNX model takes seconds; do it once per worker
-        _embedder = FastEmbedEmbedder()
+    # One shared model per process: loading it takes seconds and ~150 MB of RAM,
+    # and the API (when it hosts the worker) uses the same one for search.
     async with async_session_factory() as session:
-        await ingest_document(session, uuid.UUID(document_id), raw_bytes, content_type, _embedder)
+        await ingest_document(session, uuid.UUID(document_id), raw_bytes, content_type, get_docs_embedder())
 
 
 async def run_routine_job(ctx, routine_id: str, payload: str | None = None) -> None:

@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import re
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,8 +39,28 @@ class _RedactWebhookTokens(logging.Filter):
 
 logging.getLogger("uvicorn.access").addFilter(_RedactWebhookTokens())
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    worker = task = None
+    if get_settings().run_worker_in_api:
+        # Imported here: the worker module pulls in every model and job.
+        from arq.worker import create_worker
+
+        from app.worker import WorkerSettings
+
+        worker = create_worker(WorkerSettings, handle_signals=False)
+        task = asyncio.create_task(worker.async_run())
+    try:
+        yield
+    finally:
+        if worker is not None:
+            await worker.close()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 _docs_on = get_settings().api_docs_enabled
 app = FastAPI(
+    lifespan=lifespan,
     title="mini.ai",
     docs_url="/docs" if _docs_on else None,
     redoc_url="/redoc" if _docs_on else None,

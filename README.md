@@ -185,28 +185,56 @@ Backend at `localhost:8000/docs`, frontend at `localhost:5173`. Ctrl+C stops
 all three processes `dev.sh` starts. Add your own provider keys from the
 Settings page once you're in — nothing works without at least one.
 
-## Deploying
+## Deploying (free, everything working)
 
-The frontend is a static site (Vercel, Netlify, anything). The backend is a
-long-running FastAPI process plus an `arq` worker, with Postgres (pgvector)
-and Redis, so it belongs on a host that runs containers or processes
-(Render, Railway, Fly.io), not on serverless functions.
+The frontend is a static site; the backend is a long-running API plus a
+background worker with Postgres (pgvector) and Redis, so it can't live on
+serverless functions. This free combination runs every feature:
+
+| Piece | Service | Why |
+|---|---|---|
+| Frontend | Vercel (free) | Static site, redeploys on every push |
+| API + worker | Render free web service | The API hosts the worker itself (`RUN_WORKER_IN_API=true`), so one free service is enough |
+| Redis | Render free Key Value | Approvals, daily allowances, job queue |
+| Postgres | Neon free | pgvector included; Render's own free Postgres expires after 30 days |
+| Keep-awake | UptimeRobot (free) | Render free services sleep after 15 minutes idle; routines need the process awake |
+
+1. **Neon:** create a project and copy the *direct* (non-pooled) connection
+   string. The app switches it to the right driver by itself.
+2. **Render:** New → Blueprint → pick this repo (it reads `render.yaml`).
+   Fill in `DATABASE_URL` (the Neon string), `ENCRYPTION_MASTER_KEY`
+   (generate with the command in `.env.example`), and `CORS_ORIGINS` (set it
+   to your Vercel address once you have it). The first deploy runs the
+   database migrations.
+3. **Vercel:** import the repo, set *Root Directory* to `frontend`, and add
+   `VITE_API_BASE_URL` = your Render address.
+4. **UptimeRobot:** add an HTTP monitor on `https://<your-render-address>/health`
+   every 5 minutes.
+
+Pushing to `main` redeploys both sides automatically.
+
+Free-tier limits to know about: the Render instance has 512 MB of RAM, the
+free Key Value store forgets its contents on restart (a pending approval or
+queued job can be lost), Neon allows 0.5 GB and sleeps after 5 idle minutes,
+and one always-on Render service uses nearly all of its 750 free hours a month.
+For anything beyond hobby use, move the worker to its own paid service
+(`RUN_WORKER_IN_API=false`, start command `arq app.worker.WorkerSettings`).
+
+Variables, wherever you host the backend:
 
 | Where | Variable | Notes |
 |---|---|---|
 | Frontend | `VITE_API_BASE_URL` | Public URL of the backend. The only variable the frontend uses; never put a secret in a `VITE_` variable. |
-| Backend + worker | `DATABASE_URL` | `postgresql+asyncpg://…`, needs the `vector` extension |
-| Backend + worker | `REDIS_URL` | Approvals, quotas and background jobs |
-| Backend + worker | `JWT_SECRET_KEY` | 32+ random characters |
-| Backend + worker | `ENCRYPTION_MASTER_KEY` | Fernet key that encrypts users' stored API keys; losing it loses every stored key |
+| Backend | `DATABASE_URL` | Any Postgres URL with pgvector available (`postgres://…` is fine) |
+| Backend | `REDIS_URL` | Approvals, allowances and background jobs |
+| Backend | `JWT_SECRET_KEY` | 32+ random characters |
+| Backend | `ENCRYPTION_MASTER_KEY` | Fernet key that encrypts users' stored API keys; losing it loses every stored key |
 | Backend | `CORS_ORIGINS` | Your exact frontend origin, e.g. `https://app.example.com` |
 | Backend | `MINIAI_SYSTEM_GROQ_API_KEY`, `MINIAI_SYSTEM_TAVILY_API_KEY` | Optional platform keys for titles and the search fallback, rationed per user per day |
 | Backend | `API_DOCS_ENABLED=false` | Hides the endpoint listing |
 
-Start the API with `uvicorn app.main:app --host 0.0.0.0 --port $PORT
---proxy-headers --forwarded-allow-ips="*"` (so rate limits see each visitor's
-real IP behind the host's proxy) and the worker with `arq
-app.worker.WorkerSettings`. Run `alembic upgrade head` on each release.
+The container (`Dockerfile`) runs `alembic upgrade head` and then the API,
+with proxy headers on so rate limits see each visitor's real IP.
 
 ## Status
 

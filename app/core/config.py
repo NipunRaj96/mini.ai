@@ -1,4 +1,5 @@
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +10,23 @@ class Settings(BaseSettings):
 
     database_url: str
     jwt_secret_key: str
+
+    @field_validator("database_url")
+    @classmethod
+    def _asyncpg_url(cls, value: str) -> str:
+        """Hosted databases hand out libpq-style URLs (postgres://…?sslmode=require
+        &channel_binding=require); asyncpg wants its own driver prefix and `ssl=`."""
+        value = value.strip()
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                value = "postgresql+asyncpg://" + value[len(prefix):]
+        parts = urlsplit(value)
+        query = [
+            ("ssl" if key == "sslmode" else key, val)
+            for key, val in parse_qsl(parts.query)
+            if key != "channel_binding"
+        ]
+        return urlunsplit(parts._replace(query=urlencode(query)))
 
     @field_validator("jwt_secret_key")
     @classmethod
@@ -29,6 +47,12 @@ class Settings(BaseSettings):
     miniai_system_groq_api_key: str = ""
     miniai_system_tavily_api_key: str = ""
     redis_url: str = "redis://localhost:6379"
+    # Connection pool per process. Small hosted databases allow few connections.
+    db_pool_size: int = 20
+    db_pool_overflow: int = 30
+    # Run the background worker inside the API process, so a single free web
+    # service can serve everything. Use a separate worker process when you can.
+    run_worker_in_api: bool = False
     allow_private_mcp_urls: bool = False
     # Daily allowances for the platform's own Groq (titles) and Tavily (search
     # fallback) keys. A user's own Tavily key is never limited here.

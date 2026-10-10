@@ -1,0 +1,47 @@
+# One-click backend for Render's free tier: the API and the background worker
+# run in a single service, with a free Key Value (Redis) instance beside it.
+# The database is a free Neon Postgres (Render's own free Postgres expires after
+# 30 days) -- paste its connection string when asked for DATABASE_URL.
+services:
+  - type: web
+    name: miniai-api
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: ENCRYPTION_MASTER_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: MINIAI_SYSTEM_GROQ_API_KEY
+        sync: false
+      - key: MINIAI_SYSTEM_TAVILY_API_KEY
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: miniai-redis
+          property: connectionString
+      - key: RUN_WORKER_IN_API
+        value: "true"
+      - key: API_DOCS_ENABLED
+        value: "false"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_POOL_OVERFLOW
+        value: "5"
+      - key: SYSTEM_CALLS_GLOBAL_DAILY
+        value: "300"
+
+  - type: keyvalue
+    name: miniai-redis
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
