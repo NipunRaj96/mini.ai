@@ -36,7 +36,11 @@ from app.modules.chat.tools import (
 from app.modules.docs.embedder import FastEmbedEmbedder
 from app.modules.docs.models import Document
 from app.modules.keys.models import Provider, ProviderKey
-from app.modules.keys.service import get_active_key_for_provider, get_active_key_row_for_provider
+from app.modules.keys.service import (
+    get_active_key_for_provider,
+    get_active_key_row_for_provider,
+    list_active_key_rows_for_provider,
+)
 from app.modules.mcp_servers.client import McpError, call_tool
 from app.modules.mcp_servers.net import UnsafeUrlError
 from app.modules.mcp_servers.models import McpServer
@@ -44,6 +48,7 @@ from app.modules.mcp_servers.service import get_tools_cached
 from app.modules.memory.models import MemorySource
 from app.modules.memory.service import add_memory, get_memory_context_block
 from app.modules.providers.base import ToolDef
+from app.modules.providers.failover import FailoverProvider
 from app.modules.providers.registry import UnsupportedProviderError, build_provider
 from app.modules.skills.service import (
     list_skills,
@@ -168,24 +173,25 @@ async def build_targets(
     """Resolves every key before anything is persisted, so a missing key never
     leaves a user message with zero replies."""
     key_rows = []
+    all_rows = []
     for spec in specs:
-        key_row = await get_active_key_row_for_provider(db, user_id, spec.provider)
-        if key_row is None:
+        rows = await list_active_key_rows_for_provider(db, user_id, spec.provider)
+        if not rows:
             raise TurnError(f"No active key for provider {spec.provider.value}")
-        key_rows.append(key_row)
+        key_rows.append(rows[0])  # usage is billed to the first key, even when a spare serves
+        all_rows.append(rows)
 
     targets = []
-    for i, (spec, key_row) in enumerate(zip(specs, key_rows, strict=True)):
-        api_key = decrypt_secret(key_row.encrypted_key)
+    for i, (spec, rows) in enumerate(zip(specs, all_rows, strict=True)):
         try:
-            adapter = build_provider(spec.provider, api_key)
+            adapters = [build_provider(spec.provider, decrypt_secret(r.encrypted_key)) for r in rows]
         except UnsupportedProviderError as exc:
             raise TurnError(f"{spec.provider.value} can't be used for chat") from exc
         targets.append(
             Target(
                 provider=spec.provider,
                 model=spec.model,
-                adapter=adapter,
+                adapter=adapters[0] if len(adapters) == 1 else FailoverProvider(adapters),
                 system_context=system_contexts[i] if system_contexts else None,
             )
         )
@@ -352,6 +358,7 @@ async def plan_turn(
     use_docs: bool = False,
     use_web_search: bool = False,
     use_deep_research: bool = False,
+    force_tool: str | None = None,
     use_mcp: bool = False,
     use_agents: bool = False,
     document_ids: list[uuid.UUID] | None = None,
@@ -467,6 +474,7 @@ async def plan_turn(
         document_ids=document_ids or None,
         judge_target=targets[0] if targets else None,
         extra_executors=extra_executors,
+        force_first_tool=force_tool if force_tool in {t.name for t in tools} else None,
         needs_approval=needs_approval,
         offered={t.name for t in tools},
         open_approval=(lambda approval_id: open_approval(user.id, approval_id)) if interactive else None,

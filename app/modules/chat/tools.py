@@ -97,6 +97,9 @@ class ToolContext:
     # Tools beyond the 3 built-ins (MCP, delegation, skills), each already bound
     # to whatever request state it needs.
     extra_executors: dict[str, Callable[[dict], Awaitable[str]]] = field(default_factory=dict)
+    # Run this tool once before the first model call, so a switched-on Web Search or
+    # Deep Research toggle can't be skipped by a model that thinks it knows the answer.
+    force_first_tool: str | None = None
     # Tool names that must wait for the user's explicit OK before running.
     needs_approval: set[str] = field(default_factory=set)
     # Both None means nobody is there to ask (an unattended routine run), so any

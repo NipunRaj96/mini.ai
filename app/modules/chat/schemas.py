@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
 
 from app.modules.chat.models import MessageRole
 from app.modules.keys.models import Provider
@@ -31,6 +33,7 @@ class MessageResponse(BaseModel):
     provider: Provider | None
     model: str | None
     request_group_id: uuid.UUID | None
+    label: str | None = None
     tool_trace: list[dict] | None = None
     created_at: datetime
 
@@ -62,8 +65,12 @@ class AgentTarget(BaseModel):
     model: str | None = None
 
 
+# A paragraph-heavy prompt is ~20k characters; beyond this is a paste mistake or abuse.
+MAX_MESSAGE_CHARS = 50_000
+
+
 class SendMessageRequest(BaseModel):
-    content: str
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MESSAGE_CHARS)]
     targets: list[TargetSpec] = []
     use_docs: bool = False
     use_web_search: bool = False

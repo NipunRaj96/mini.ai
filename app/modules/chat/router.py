@@ -56,6 +56,8 @@ from app.modules.keys.models import Provider, ProviderKey
 from app.modules.memory.service import extract_and_save_memories, get_memory_context_block
 from app.modules.providers.base import ChatMessage
 
+VERDICT_LABEL = "Verdict"
+
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
 _DEFAULT_STYLE_PROMPT = DEFAULT_STYLE_PROMPT
@@ -128,7 +130,12 @@ def _target_error_sse(chunk) -> dict:
     return {
         "event": "target_error",
         "data": json.dumps(
-            {"provider": chunk.provider.value, "model": chunk.model, "message": chunk.error}
+            {
+                "provider": chunk.provider.value,
+                "model": chunk.model,
+                "label": chunk.label,
+                "message": chunk.error,
+            }
         ),
     }
 
@@ -269,6 +276,19 @@ async def send_message_endpoint(
             "synthesize is only supported when tagging 2+ agents via agent_targets",
         )
 
+    if len(body.agent_targets) == 1 and not body.targets and not body.synthesize:
+        # One tagged agent is a normal agent turn: its tools, memory and guardrails apply.
+        one = body.agent_targets[0]
+        body = body.model_copy(
+            update={
+                "agent_id": one.agent_id,
+                "agent_targets": [],
+                "targets": [TargetSpec(provider=one.provider, model=one.model)]
+                if one.provider and one.model
+                else [],
+            }
+        )
+
     if body.agent_targets:
         return await _send_multi_agent_message(conversation_id, body, background_tasks, user, db)
 
@@ -333,10 +353,19 @@ async def send_message_endpoint(
             use_mcp=body.use_mcp,
             use_agents=body.use_agents,
             document_ids=body.document_ids,
+            # The user switched the toggle on themselves: the model may not skip it.
+            force_tool=(
+                None
+                if agent is not None
+                else "deep_research" if body.use_deep_research else "web_search" if body.use_web_search else None
+            ),
         )
     except TurnError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from exc
     targets = plan.targets
+    if agent is not None:
+        for target in targets:
+            target.label = agent.name
 
     is_first_message = await _is_empty(db, conversation_id)
 
@@ -367,7 +396,7 @@ async def send_message_endpoint(
                 yield {
                     "event": "delta",
                     "data": json.dumps(
-                        {"provider": chunk.provider.value, "model": chunk.model, "text": chunk.delta}
+                        {"provider": chunk.provider.value, "model": chunk.model, "label": chunk.label, "text": chunk.delta}
                     ),
                 }
             if chunk.finished:
@@ -530,6 +559,8 @@ async def _send_multi_agent_message(
     except TurnError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from exc
     agent_by_index: dict[int, AgentResponse] = {i: agent for i, (_, agent) in enumerate(survivors)}
+    for target, (_, agent) in zip(targets, survivors):
+        target.label = agent.name
     labels = [agent.name for _, agent in survivors] + [
         f"{spec.provider.value}/{spec.model}" for spec in leftover_specs
     ]
@@ -605,7 +636,7 @@ async def _send_multi_agent_message(
                 yield {
                     "event": "delta",
                     "data": json.dumps(
-                        {"provider": chunk.provider.value, "model": chunk.model, "text": chunk.delta}
+                        {"provider": chunk.provider.value, "model": chunk.model, "label": chunk.label, "text": chunk.delta}
                     ),
                 }
             if chunk.finished:
@@ -657,6 +688,7 @@ async def _send_multi_agent_message(
                         content=judge_text,
                         provider=judge_target.provider,
                         model=judge_target.model,
+                        label=VERDICT_LABEL,
                         request_group_id=group_id,
                     )
                 )
@@ -666,6 +698,7 @@ async def _send_multi_agent_message(
                         {
                             "provider": judge_target.provider.value,
                             "model": judge_target.model,
+                            "label": VERDICT_LABEL,
                             "text": judge_text,
                         }
                     ),

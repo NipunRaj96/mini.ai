@@ -556,6 +556,9 @@ function MemoryMeter({ usage }: { usage: MemoryUsage }) {
   )
 }
 
+/** Longest single note the server accepts. */
+const MEMORY_MAX_CHARS = 300
+
 function MemorySection() {
   const [memories, setMemories] = useState<Memory[] | null>(null)
   const [usage, setUsage] = useState<MemoryUsage | null>(null)
@@ -676,7 +679,10 @@ function MemorySection() {
 
       {formOpen && (
         <div className="mb-4 flex flex-col gap-3 rounded-lg border border-rail-border/70 bg-surface p-4">
-          <Input label="Memory" value={content} onChange={(e) => setContent(e.target.value)} />
+          <Input label="Memory" value={content} maxLength={MEMORY_MAX_CHARS} onChange={(e) => setContent(e.target.value)} />
+          <p className="m-0 text-right font-body text-[11px] tabular-nums text-on-surface-low" aria-live="polite">
+            {content.length}/{MEMORY_MAX_CHARS}
+          </p>
           {saveError && (
             <p role="alert" className="font-body text-xs text-error">
               {saveError}

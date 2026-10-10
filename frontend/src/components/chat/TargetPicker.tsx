@@ -7,7 +7,7 @@ import { Select } from '../ui/Select'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { PROVIDER_LABELS, targetKey, type Provider } from '../../lib/chat'
 import { listAgents, type Agent } from '../../lib/agents'
-import { listModels, pickDefaultModel, type ModelInfo } from '../../lib/providers'
+import { listModels, pickDefaultModel, pickDefaultProvider, type ModelInfo } from '../../lib/providers'
 
 const inputClasses =
   'rounded-sm border border-rail-border bg-input px-2 py-1.5 font-body text-sm text-on-surface disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]'
@@ -161,7 +161,7 @@ export function TargetPicker({
     setLocalOpen(next)
     onOpenChange?.(next)
   }
-  const [provider, setProvider] = useState<Provider | ''>(activeProviders[0] ?? '')
+  const [provider, setProvider] = useState<Provider | ''>(pickDefaultProvider(activeProviders) ?? '')
   const [model, setModel] = useState('')
   const [agentId, setAgentId] = useState('')
   const [agents, setAgents] = useState<Agent[]>([])
@@ -173,10 +173,19 @@ export function TargetPicker({
   }, [])
 
   function resetForm() {
-    setProvider(activeProviders[0] ?? '')
+    setProvider(pickDefaultProvider(activeProviders) ?? '')
     setModel('')
     setAgentId(prefillAgentId ?? '')
   }
+
+  // Picking an agent starts from the model it was set up with, not the form's default.
+  useEffect(() => {
+    const agent = agents.find((a) => a.id === agentId)
+    if (agent?.default_provider && agent.default_model) {
+      setProvider(agent.default_provider)
+      setModel(agent.default_model)
+    }
+  }, [agentId, agents])
 
   // Opened from outside (controlled), so onOpenChange below never saw it.
   useEffect(() => {

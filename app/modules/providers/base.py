@@ -58,6 +58,20 @@ class ModelInfo:
     context_window: int | None = None
 
 
+# Model lists mix in speech, image, music, embedding and safety-classifier models
+# that can't answer a chat message.
+NON_CHAT_MARKERS = (
+    "whisper", "tts", "orpheus", "embed", "guard", "moderation", "dall-e",
+    "image", "transcribe", "audio", "speech", "rerank", "veo", "imagen", "aqa",
+    "lyria", "banana", "robotics", "computer-use", "deep-research", "antigravity",
+)
+
+
+def is_chat_model(model_id: str) -> bool:
+    lowered = model_id.lower()
+    return not any(marker in lowered for marker in NON_CHAT_MARKERS)
+
+
 class LLMProvider(Protocol):
     async def list_models(self) -> list[ModelInfo]: ...
 

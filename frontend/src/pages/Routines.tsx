@@ -17,6 +17,7 @@ import {
 import { listAgents, type Agent } from '../lib/agents'
 import { ApiError } from '../lib/api'
 import { listKeys, PROVIDER_LABELS, type ApiKey, type Provider } from '../lib/chat'
+import { pickDefaultProvider } from '../lib/providers'
 import {
   createRoutine,
   DAY_NAMES,
@@ -227,7 +228,7 @@ export function Routines() {
     if (!form) return
     const schedule = buildSchedule(form)
     const agent = form.runner === 'agent' ? runnableAgents.find((a) => a.id === form.agentId) : undefined
-    const provider = agent ? agent.default_provider : form.provider || chatProviders[0]
+    const provider = agent ? agent.default_provider : form.provider || pickDefaultProvider(chatProviders)
     const model = agent ? agent.default_model : form.model.trim()
     const problem = !form.name.trim()
       ? 'Give it a name.'
@@ -344,7 +345,7 @@ export function Routines() {
 
   function renderForm(f: FormState) {
     // Keys can arrive after the form opens, so the default provider is derived, not stored.
-    const provider = f.provider || chatProviders[0] || ''
+    const provider = f.provider || pickDefaultProvider(chatProviders) || ''
     const providerOptions = f.provider && !chatProviders.includes(f.provider) ? [...chatProviders, f.provider] : chatProviders
     const selectedAgent = runnableAgents.find((a) => a.id === f.agentId)
     return (

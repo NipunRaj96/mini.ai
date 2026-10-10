@@ -111,7 +111,7 @@ def _is_duplicate(content: str, existing: list[UserMemory]) -> bool:
         if lowered in other or other in lowered:
             return True
         other_words = _words(memory.content)
-        if words and other_words and len(words & other_words) / len(words | other_words) >= 0.7:
+        if words and other_words and len(words & other_words) / len(words | other_words) >= 0.6:
             return True
     return False
 

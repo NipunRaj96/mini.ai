@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.chat.models import Conversation, Message, MessageRole
 from app.modules.keys.models import Provider
-from app.modules.providers.base import ChatMessage, LLMProvider, ToolDef
+from app.modules.providers.base import ChatMessage, LLMProvider, ToolCall, ToolDef
 
 if TYPE_CHECKING:
     # Only for typing -- tools.py imports THIS module at load time (for
@@ -116,6 +117,8 @@ class Target:
     model: str
     adapter: LLMProvider
     system_context: str | None = None
+    # Shown on the answer card instead of the model name: an agent's name.
+    label: str | None = None
     # Set by send_message once its assistant Message is persisted -- lets a
     # caller (router.py's record_usage calls) link the usage event to the
     # exact message it billed for, without a second re-query.
@@ -131,6 +134,7 @@ class TargetChunk:
     input_tokens: int | None = None
     output_tokens: int | None = None
     error: str | None = None
+    label: str | None = None
     # Stable public disambiguator for external consumers (e.g. the router's
     # usage tracking): provider+model alone collide when two targets share
     # the same model, so callers must key off this, not (provider, model).
@@ -235,6 +239,7 @@ def build_target_messages(
 
 _DONE = object()
 FAILED_REPLY_PREFIX = "(request failed: "
+EMPTY_REPLY = "the model returned an empty reply -- try again or pick another model"
 
 
 _STATUS_HINTS = {
@@ -294,6 +299,24 @@ MAX_TOOL_ROUNDS = 5
 MAX_CALLS_PER_ROUND = 8
 
 
+def _emitter(queue, target_id, target, target_index, call):
+    async def emit(call_id, approval_id):
+        await queue.put((
+            target_id,
+            ToolCallEvent(
+                provider=target.provider,
+                model=target.model,
+                name=call.name,
+                arguments=call.arguments,
+                target_index=target_index,
+                call_id=call_id,
+                approval_id=approval_id,
+            ),
+        ))
+
+    return emit
+
+
 async def _stream_target(
     target_index: int,
     target: Target,
@@ -320,6 +343,19 @@ async def _stream_target(
     target_id = id(target)
     history = list(provider_messages)
     try:
+        if getattr(tool_ctx, "force_first_tool", None):
+            question = next((m.content for m in reversed(history) if m.role == "user"), "")
+            forced = ToolCall(id="forced-0", name=tool_ctx.force_first_tool, arguments={"query": question[:500]})
+            history.append(ChatMessage(role="assistant", content="", tool_calls=[forced]))
+            result, status, call_id = await _run_tool_call(forced, tool_ctx, _emitter(queue, target_id, target, target_index, forced))
+            await queue.put((
+                target_id,
+                ToolResultEvent(
+                    provider=target.provider, model=target.model, call_id=call_id,
+                    status=status, target_index=target_index,
+                ),
+            ))
+            history.append(ChatMessage(role="tool", content=result, tool_call_id=forced.id))
         for round_num in range(MAX_TOOL_ROUNDS):
             last_chunk = None
             for attempt in range(RATE_LIMIT_RETRIES + 1):
@@ -335,6 +371,7 @@ async def _stream_target(
                                 finished=chunk.finished,
                                 input_tokens=chunk.input_tokens,
                                 output_tokens=chunk.output_tokens,
+                                label=target.label,
                                 target_index=target_index,
                             ),
                         ))
@@ -363,6 +400,7 @@ async def _stream_target(
                         model=target.model,
                         delta="\n\n(reached tool-call limit)",
                         finished=True,
+                        label=target.label,
                         target_index=target_index,
                     ),
                 ))
@@ -370,21 +408,9 @@ async def _stream_target(
 
             history.append(ChatMessage(role="assistant", content="", tool_calls=tool_calls))
             for call in tool_calls:
-                async def emit(call_id, approval_id, _call=call):
-                    await queue.put((
-                        target_id,
-                        ToolCallEvent(
-                            provider=target.provider,
-                            model=target.model,
-                            name=_call.name,
-                            arguments=_call.arguments,
-                            target_index=target_index,
-                            call_id=call_id,
-                            approval_id=approval_id,
-                        ),
-                    ))
-
-                result, status, call_id = await _run_tool_call(call, tool_ctx, emit)
+                result, status, call_id = await _run_tool_call(
+                    call, tool_ctx, _emitter(queue, target_id, target, target_index, call)
+                )
                 await queue.put((
                     target_id,
                     ToolResultEvent(
@@ -407,6 +433,7 @@ async def _stream_target(
                 delta="",
                 finished=True,
                 error=_safe_error_message(exc),
+                label=target.label,
                 target_index=target_index,
             ),
         ))
@@ -458,8 +485,8 @@ async def run_once(
     finally:
         if not task.done():
             task.cancel()
-    if error and not text:
-        text = f"{FAILED_REPLY_PREFIX}{error})"
+    if not text.strip():
+        text = f"{FAILED_REPLY_PREFIX}{error or EMPTY_REPLY})"
     return text, last
 
 
@@ -563,6 +590,15 @@ async def send_message(
 
     await asyncio.gather(*tasks)
 
+    # A model that returns nothing is a failure the user should see, not a blank card.
+    for i, t in enumerate(targets):
+        if not full_text[id(t)].strip() and id(t) not in errors:
+            errors[id(t)] = EMPTY_REPLY
+            yield TargetChunk(
+                provider=t.provider, model=t.model, delta="", finished=True,
+                error=EMPTY_REPLY, label=t.label, target_index=i,
+            )
+
     assistant_messages = []
     for t in targets:
         key = id(t)
@@ -573,6 +609,7 @@ async def send_message(
             content=text,
             provider=t.provider,
             model=t.model,
+            label=t.label,
             request_group_id=group_id,
             tool_trace=[
                 {k: v for k, v in entry.items() if k != "call_id"} for entry in traces[key]
@@ -581,9 +618,14 @@ async def send_message(
         db.add(message)
         assistant_messages.append((t, message))
 
-    conversation = await get_conversation(db, user_id, conversation_id)
-    conversation.updated_at = datetime.now(timezone.utc)
-    await db.flush()
+    try:
+        conversation = await get_conversation(db, user_id, conversation_id)
+        conversation.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+    except (ConversationNotFoundError, IntegrityError):
+        # Deleted while the answer was still streaming: nothing left to attach it to.
+        await db.rollback()
+        return
 
     # id is a client-side default (uuid.uuid4), populated on the object once
     # flush() runs the INSERT -- safe to read back right here.

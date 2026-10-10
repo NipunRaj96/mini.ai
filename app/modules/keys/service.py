@@ -5,8 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_secret, encrypt_secret
+from app.modules.chat.service import _safe_error_message
 from app.modules.keys.models import Provider, ProviderKey
 from app.modules.keys.schemas import CheckKeyResponse, KeyResponse
+from app.modules.providers.base import ChatMessage, ModelInfo, is_chat_model
 from app.modules.providers.registry import UnsupportedProviderError, build_provider
 from app.modules.search.adapters.tavily import TavilyProvider
 
@@ -86,6 +88,22 @@ async def get_active_key_row_for_provider(
     )
 
 
+async def list_active_key_rows_for_provider(
+    db: AsyncSession, user_id: uuid.UUID, provider: Provider
+) -> list[ProviderKey]:
+    """Every active key for the provider, newest first -- the order they fail over in."""
+    result = await db.scalars(
+        select(ProviderKey)
+        .where(
+            ProviderKey.user_id == user_id,
+            ProviderKey.provider == provider,
+            ProviderKey.is_active.is_(True),
+        )
+        .order_by(ProviderKey.created_at.desc())
+    )
+    return list(result.all())
+
+
 async def get_active_key_for_provider(
     db: AsyncSession, user_id: uuid.UUID, provider: Provider
 ) -> str | None:
@@ -102,13 +120,31 @@ async def get_owned_key_plaintext(
     return key.provider, decrypt_secret(key.encrypted_key)
 
 
+async def _can_chat(adapter, models: list[ModelInfo]) -> str | None:
+    """None when one of the first few chat models answers; else why it couldn't.
+    Listing models proves the key is accepted, not that it can generate."""
+    reason = None
+    for model in [m for m in models if is_chat_model(m.id)][:3]:
+        try:
+            async for _ in adapter.stream_chat([ChatMessage(role="user", content="Say OK")], model.id):
+                pass
+            return None
+        except Exception as exc:
+            reason = _safe_error_message(exc)
+    return reason
+
+
 async def check_key(provider: Provider, api_key: str) -> CheckKeyResponse:
     # Error text is fixed per failure kind: provider messages can echo the key back.
     try:
         if provider == Provider.TAVILY:
             await TavilyProvider(api_key).search("test", max_results=1)
             return CheckKeyResponse(ok=True)
-        models = await build_provider(provider, api_key).list_models()
+        adapter = build_provider(provider, api_key)
+        models = await adapter.list_models()
+        problem = await _can_chat(adapter, models)
+        if problem:
+            return CheckKeyResponse(ok=False, error=f"The key is valid but can't chat: {problem}")
         return CheckKeyResponse(ok=True, model_count=len(models))
     except UnsupportedProviderError:
         return CheckKeyResponse(ok=False, error="Live checks aren't available for this provider")

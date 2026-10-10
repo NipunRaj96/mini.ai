@@ -58,6 +58,8 @@ export interface ChatMessage {
   provider: Provider | null
   model: string | null
   request_group_id: string | null
+  /** An agent's name, or "Verdict" for the judge; none for a plain model answer. */
+  label?: string | null
   tool_trace?: ToolTraceEntry[] | null
   created_at: string
 }
@@ -123,6 +125,7 @@ export function decideApproval(approvalId: string, approved: boolean): Promise<v
 export interface DeltaData {
   provider: Provider
   model: string
+  label?: string | null
   text: string
 }
 
@@ -130,6 +133,7 @@ export interface DeltaData {
 export interface TargetErrorData {
   provider: Provider
   model: string
+  label?: string | null
   message: string
 }
 
@@ -137,12 +141,11 @@ export interface DoneData {
   conversation_id: string
 }
 
-/** Combines provider+model into the key used to route a delta to its block.
- * Two targets sharing a (provider, model) pair collapse onto the same key —
- * intentional: the SSE payload can't disambiguate which physical target a
- * chunk belongs to in that case, so they render as one combined stream. */
-export function targetKey(provider: string, model: string): string {
-  return `${provider}::${model}`
+/** Key that routes a delta to its block: provider+model, plus the agent's name when
+ * one is speaking, so two agents on the same model stay in separate blocks. Two plain
+ * targets sharing a (provider, model) pair still collapse into one combined stream. */
+export function targetKey(provider: string, model: string, label?: string | null): string {
+  return `${label ? `${label}::` : ''}${provider}::${model}`
 }
 
 export interface SendMessageOptions {

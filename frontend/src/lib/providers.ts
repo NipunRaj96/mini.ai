@@ -33,3 +33,12 @@ export function pickDefaultModel(provider: Provider, modelIds: string[]): string
   }
   return modelIds.find((id) => !/allam/i.test(id)) ?? modelIds[0]
 }
+
+/** Most useful first: free, fast tiers lead, so a fresh form doesn't start on a provider
+ * that merely sorts early alphabetically. */
+export const PROVIDER_PREFERENCE: Provider[] = ['groq', 'google_ai_studio', 'openai', 'anthropic', 'openrouter', 'huggingface']
+
+/** The provider a form should start on, out of the ones the user has keys for. */
+export function pickDefaultProvider<T extends Provider>(available: T[]): T | undefined {
+  return PROVIDER_PREFERENCE.find((p): p is T => (available as Provider[]).includes(p)) ?? available[0]
+}

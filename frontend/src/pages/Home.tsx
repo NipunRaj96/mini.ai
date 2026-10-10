@@ -10,7 +10,7 @@ import { listAgents, type Agent } from '../lib/agents'
 import { useAuth } from '../lib/auth'
 import { MOBILE_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { listMcpServers } from '../lib/mcpServers'
-import { listModels, pickDefaultModel } from '../lib/providers'
+import { PROVIDER_PREFERENCE, listModels, pickDefaultModel } from '../lib/providers'
 import { listSkills, type Skill } from '../lib/skills'
 import {
   branchConversation,
@@ -43,7 +43,6 @@ function optimisticUserMessage(content: string): ChatMessage {
 }
 
 const LAST_TARGETS_KEY = 'miniai.lastTargets'
-const PROVIDER_PREFERENCE: Provider[] = ['groq', 'google_ai_studio', 'openai', 'anthropic', 'openrouter', 'huggingface']
 
 function readLastTargets(): Target[] {
   try {
@@ -88,10 +87,11 @@ function initialStreamBlocks(targets: ComposerTarget[]): StreamBlock[] {
   const blocks: StreamBlock[] = []
   const seen = new Set<string>()
   for (const t of targets) {
-    const key = targetKey(t.provider, t.model)
+    const label = t.kind === 'agent' ? t.agentName : undefined
+    const key = targetKey(t.provider, t.model, label)
     if (seen.has(key)) continue
     seen.add(key)
-    blocks.push({ key, provider: t.provider, model: t.model, text: '' })
+    blocks.push({ key, provider: t.provider, model: t.model, label, text: '' })
   }
   return blocks
 }
@@ -353,8 +353,13 @@ export function Home() {
           useAgents: opts.useAgents,
         },
         (delta) => {
-          const key = targetKey(delta.provider, delta.model)
-          setStreamBlocks((prev) => prev.map((b) => (b.key === key ? { ...b, text: b.text + delta.text } : b)))
+          const key = targetKey(delta.provider, delta.model, delta.label)
+          setStreamBlocks((prev) =>
+            prev.some((b) => b.key === key)
+              ? prev.map((b) => (b.key === key ? { ...b, text: b.text + delta.text } : b))
+              : // e.g. the judge's verdict, which has no block of its own until it arrives
+                [...prev, { key, provider: delta.provider, model: delta.model, label: delta.label ?? undefined, text: delta.text }],
+          )
         },
         async () => {
           const [msgs, convs] = await Promise.all([listMessages(convId!), listConversations()])
@@ -369,7 +374,7 @@ export function Home() {
         (result) =>
           setToolCalls((prev) => prev.map((c) => (c.call_id === result.call_id ? { ...c, status: result.status } : c))),
         (failure) => {
-          const key = targetKey(failure.provider, failure.model)
+          const key = targetKey(failure.provider, failure.model, failure.label)
           setStreamBlocks((prev) => prev.map((b) => (b.key === key ? { ...b, error: failure.message } : b)))
         },
       )

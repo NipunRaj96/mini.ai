@@ -125,7 +125,7 @@ const FIVE_MINUTES: Array<{ title: string; body: ReactNode }> = [
 
 const COMPARISON: Array<[string, string, string]> = [
   ['Models', "One company's", 'Any of six providers, switched per message'],
-  ['Cost', 'A flat subscription', 'Your provider bill, with each request priced in Settings'],
+  ['Cost', 'A flat subscription', 'Your provider bill, with token counts and a cost estimate for each request in Settings'],
   ['One question, several models', 'Open tabs, paste, compare by hand', 'Tag them. They answer side by side and can critique each other'],
   ['Agents', 'Usually one assistant', 'As many as you like, each with its own model, tools, skills and memory'],
   ['Actions that change something', 'Allow or block an app', 'Allow, Ask or Block each tool, with an Inbox for unattended runs'],
@@ -255,8 +255,8 @@ export function Overview() {
                 message goes from the server straight to the provider you chose, billed to your key.
               </Prose>
               <Prose>
-                That changes a few things. You can switch models mid-conversation, or ask several at once. You can see what
-                each request cost. And because the key is yours, nothing stops you from using a free tier for everyday
+                That changes a few things. You can switch models mid-conversation, or ask several at once. You can see how
+                many tokens each request used, and an estimate of its cost where the price is known. And because the key is yours, nothing stops you from using a free tier for everyday
                 questions and a stronger model only when a question needs it.
               </Prose>
               <Prose>

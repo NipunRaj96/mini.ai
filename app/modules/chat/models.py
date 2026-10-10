@@ -50,6 +50,8 @@ class Message(Base):
     )
     model: Mapped[str | None] = mapped_column(String, nullable=True)
     request_group_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Who spoke when it isn't just the model: an agent's name, or "Verdict" for the judge.
+    label: Mapped[str | None] = mapped_column(String, nullable=True)
     flagged: Mapped[bool] = mapped_column(Boolean, default=False)
     # [{"name": ..., "arguments": {...}, "status": "ok"|"denied"|"failed"}] -- the
     # tool calls behind this answer, so the trace survives a page reload.

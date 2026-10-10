@@ -7,7 +7,7 @@ import { ModelField, useProviderModels } from '../chat/TargetPicker'
 import { ApiError } from '../../lib/api'
 import { draftAgent, type AgentDraft } from '../../lib/agents'
 import { PROVIDER_LABELS, type Provider } from '../../lib/chat'
-import { pickDefaultModel } from '../../lib/providers'
+import { pickDefaultModel, pickDefaultProvider } from '../../lib/providers'
 
 const STORAGE_KEY = 'mini_ai_agent_draft_model'
 
@@ -53,7 +53,7 @@ export function DraftAgentPanel({ providers, onDrafted, initialDescription = '',
   const [drafting, setDrafting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const provider = (providers.includes(choice.provider as Provider) ? choice.provider : providers[0] ?? '') as
+  const provider = (providers.includes(choice.provider as Provider) ? choice.provider : pickDefaultProvider(providers) ?? '') as
     | Provider
     | ''
   const remembered = provider === choice.provider ? choice.model : ''

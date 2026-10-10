@@ -16,6 +16,9 @@ export interface SendOptions {
   useAgents: boolean
 }
 
+/** The server refuses anything longer. */
+const MAX_MESSAGE_CHARS = 50_000
+
 const MCP_PREF_KEY = 'mini_ai_use_mcp'
 const AGENTS_PREF_KEY = 'mini_ai_use_agents'
 
@@ -308,6 +311,7 @@ export function Composer({
             aria-controls={menuOpen ? 'composer-mention-menu' : undefined}
             aria-activedescendant={menuOpen && menuItems.length > 0 ? `composer-mention-menu-${activeIndex}` : undefined}
             placeholder="Ask anything"
+            maxLength={MAX_MESSAGE_CHARS}
             className="composer-textarea block max-h-60 w-full resize-none bg-transparent font-body text-base text-on-surface placeholder:text-on-surface-low focus:outline-none"
           />
         </div>

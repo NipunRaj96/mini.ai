@@ -3,7 +3,7 @@ import uuid
 
 import docx
 import pypdf
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.docs.chunker import chunk_text
@@ -38,24 +38,44 @@ def extract_text(content_type: str, raw_bytes: bytes) -> list[tuple[str, int | N
     return [(raw_bytes.decode("utf-8"), None)]
 
 
+EMBED_BATCH = 32
+READ_FAILED = "Couldn't read this file. It may be damaged, password-protected or only scanned images."
+NO_TEXT = "No readable text found in this file."
+
+
+class NoTextError(Exception):
+    pass
+
+
 async def _chunk_embed_and_store(
-    db: AsyncSession, document_id: uuid.UUID, segments: list[tuple[str, int | None]], embedder: Embedder
-) -> None:
-    """segments: list of (text, page_number). Shared by document upload ingestion and web search ingestion."""
+    db: AsyncSession,
+    document_id: uuid.UUID,
+    segments: list[tuple[str, int | None]],
+    embedder: Embedder,
+    on_progress=None,
+) -> int:
+    """segments: list of (text, page_number). Shared by document upload ingestion and web search ingestion.
+    Returns the chunk count. `on_progress(done, total)` runs after each embedded batch."""
     pieces = [(piece, page_number) for text, page_number in segments for piece in chunk_text(text)]
 
-    embeddings = await embedder.embed([text for text, _ in pieces]) if pieces else []
-
-    for index, ((content, page_number), embedding) in enumerate(zip(pieces, embeddings, strict=True)):
-        db.add(
-            Chunk(
-                document_id=document_id,
-                chunk_index=index,
-                content=content,
-                page_number=page_number,
-                embedding=embedding,
+    index = 0
+    for start in range(0, len(pieces), EMBED_BATCH):
+        batch = pieces[start : start + EMBED_BATCH]
+        embeddings = await embedder.embed([text for text, _ in batch])
+        for (content, page_number), embedding in zip(batch, embeddings, strict=True):
+            db.add(
+                Chunk(
+                    document_id=document_id,
+                    chunk_index=index,
+                    content=content,
+                    page_number=page_number,
+                    embedding=embedding,
+                )
             )
-        )
+            index += 1
+        if on_progress:
+            await on_progress(start + len(batch), len(pieces))
+    return index
 
 
 async def ingest_document(
@@ -74,20 +94,32 @@ async def ingest_document(
     if document is None:
         return
 
+    async def report(progress: int) -> None:
+        # Committed as we go so the page can poll it; a failure below removes the partial chunks.
+        document.progress = progress
+        await db.commit()
+
     try:
         document.status = DocumentStatus.PROCESSING
-        await db.flush()
+        await report(5)
 
         segments = extract_text(content_type, raw_bytes)
-        await _chunk_embed_and_store(db, document_id, segments, embedder)
+        await report(15)
+        count = await _chunk_embed_and_store(
+            db, document_id, segments, embedder, lambda done, total: report(15 + 80 * done // total)
+        )
+        if count == 0:
+            raise NoTextError
 
         document.status = DocumentStatus.READY
+        document.progress = 100
         await db.commit()
     except Exception as exc:
         await db.rollback()
+        await db.execute(delete(Chunk).where(Chunk.document_id == document_id))
         document = await db.get(Document, document_id)
         document.status = DocumentStatus.FAILED
-        document.error_message = str(exc)
+        document.error_message = NO_TEXT if isinstance(exc, NoTextError) else READ_FAILED
         await db.commit()
 
 

@@ -10,6 +10,8 @@ export interface StreamBlock {
   key: string
   provider: Provider
   model: string
+  /** The agent speaking, when it isn't a plain model. */
+  label?: string
   text: string
   /** Plain-English reason this target failed mid-turn (SSE target_error). */
   error?: string
@@ -118,7 +120,8 @@ function groupMessages(messages: ChatMessage[]): Item[] {
   return items
 }
 
-function cardLabel(provider: Provider | null, model: string | null): string {
+function cardLabel(provider: Provider | null, model: string | null, label?: string | null): string {
+  if (label) return `${label}${model ? ` · ${model}` : ''}`
   return `${provider ? PROVIDER_LABELS[provider] : 'assistant'}${model ? ` · ${model}` : ''}`
 }
 
@@ -177,7 +180,7 @@ export function MessageStream({
               {item.messages.map((m) => (
                 <ModelAnswerCard
                   key={m.id}
-                  label={cardLabel(m.provider, m.model)}
+                  label={cardLabel(m.provider, m.model, m.label)}
                   text={failedReason(m.content) === null ? m.content : ''}
                   error={failedReason(m.content) ?? undefined}
                   toolTrace={m.tool_trace}
@@ -215,7 +218,7 @@ export function MessageStream({
               <ModelAnswerCard
                 key={b.key}
                 testId={`stream-block-${b.key}`}
-                label={cardLabel(b.provider, b.model)}
+                label={cardLabel(b.provider, b.model, b.label)}
                 text={b.text}
                 error={b.error}
                 streaming

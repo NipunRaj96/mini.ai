@@ -12,6 +12,7 @@ class DocumentResponse(BaseModel):
     content_type: str
     status: DocumentStatus
     error_message: str | None
+    progress: int
     created_at: datetime
 
     model_config = {"from_attributes": True}
