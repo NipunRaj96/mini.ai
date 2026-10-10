@@ -401,7 +401,6 @@ async def send_message_endpoint(
                 extract_and_save_memories,
                 user.id,
                 body.content,
-                list(full_text.values()),
                 targets[0],
                 agent.id if agent is not None else None,
             )

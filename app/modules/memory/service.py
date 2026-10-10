@@ -1,24 +1,88 @@
 import json
+import re
 import uuid
+from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.db.session import async_session_factory
 from app.modules.auth.models import User
 from app.modules.chat.service import Target
 from app.modules.memory.models import MemorySource, UserMemory
 from app.modules.providers.base import ChatMessage
 
-# flat cap on the number of stored memories per user, not a sliding
-# window or importance-scored retention scheme -- 40 is plenty of context for
-# one user and keeps the injected block bounded. Revisit if that stops holding.
-MAX_MEMORIES = 40
+MAX_AUTO_FACT_CHARS = 160
+MIN_AUTO_FACT_CHARS = 12
+MAX_AUTO_FACTS_PER_EXCHANGE = 2
+# Messages with no first-person cue ("what is DNS?") carry nothing to remember,
+# so skip the extraction call entirely.
+_FIRST_PERSON = re.compile(r"\b(i|i'm|i've|i'll|i'd|me|my|mine|we|we're|our)\b", re.IGNORECASE)
+# Extraction models love to "remember" what the user asked about.
+_TOPIC_NOTE = re.compile(
+    r"^(the )?user('s)? (asked|is asking|wants to know|wants me|requested|is curious|"
+    r"is interested in (learning|knowing)|inquired|mentioned asking)",
+    re.IGNORECASE,
+)
 
 
 class MemoryNotFoundError(Exception):
     pass
+
+
+class MemoryQuotaError(Exception):
+    """The user's own (manual) share of the memory allowance is full."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+@dataclass
+class Bucket:
+    used_chars: int
+    cap_chars: int
+    share_pct: int
+
+    @property
+    def fill_pct(self) -> int:
+        return min(100, round(100 * self.used_chars / self.cap_chars)) if self.cap_chars else 100
+
+
+@dataclass
+class MemoryUsage:
+    budget_chars: int
+    manual: Bucket
+    auto: Bucket
+
+    @property
+    def used_chars(self) -> int:
+        return self.manual.used_chars + self.auto.used_chars
+
+    @property
+    def used_pct(self) -> int:
+        return min(100, round(100 * self.used_chars / self.budget_chars)) if self.budget_chars else 100
+
+
+async def get_usage(db: AsyncSession, user_id: uuid.UUID) -> MemoryUsage:
+    settings = get_settings()
+    rows = await db.execute(
+        select(UserMemory.source, func.coalesce(func.sum(func.length(UserMemory.content)), 0))
+        .where(UserMemory.user_id == user_id)
+        .group_by(UserMemory.source)
+    )
+    used = {source: int(total) for source, total in rows.all()}
+    manual_share = max(0, min(100, settings.memory_manual_share_pct))
+    manual_cap = settings.memory_budget_chars * manual_share // 100
+    return MemoryUsage(
+        budget_chars=settings.memory_budget_chars,
+        manual=Bucket(used.get(MemorySource.MANUAL, 0), manual_cap, manual_share),
+        auto=Bucket(
+            used.get(MemorySource.AUTO, 0), settings.memory_budget_chars - manual_cap, 100 - manual_share
+        ),
+    )
 
 
 async def list_memories(
@@ -35,6 +99,23 @@ async def list_memories(
     return list(rows.all())
 
 
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9']+", text.lower()))
+
+
+def _is_duplicate(content: str, existing: list[UserMemory]) -> bool:
+    """Cheap, not semantic: substring either way, or most words shared."""
+    lowered, words = content.lower(), _words(content)
+    for memory in existing:
+        other = memory.content.lower()
+        if lowered in other or other in lowered:
+            return True
+        other_words = _words(memory.content)
+        if words and other_words and len(words & other_words) / len(words | other_words) >= 0.7:
+            return True
+    return False
+
+
 async def add_memory(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -42,34 +123,49 @@ async def add_memory(
     source: MemorySource | str = MemorySource.MANUAL,
     agent_id: uuid.UUID | None = None,
 ) -> UserMemory | None:
+    """Manual notes raise MemoryQuotaError when the user's share is full. Learned
+    ones are best-effort: they make room by dropping the oldest learned note,
+    never touch the user's own, and are skipped when they don't fit at all."""
     source = MemorySource(source)
-    # Dedup and the cap both apply within one scope: shared, or this agent's own.
-    existing = await list_memories(db, user_id, scope=agent_id or "shared")
+    content = content.strip()
+    usage = await get_usage(db, user_id)
 
-    # Dedup only applies to auto-extracted memories -- a manual add is an
-    # explicit user action and always succeeds untouched. Cheap substring
-    # check (case-insensitive, either direction), not semantic dedup.
-    if source == MemorySource.AUTO:
-        content_lower = content.lower()
-        for memory in existing:
-            existing_lower = memory.content.lower()
-            if content_lower in existing_lower or existing_lower in content_lower:
-                return None
-
-    if len(existing) >= MAX_MEMORIES:
-        # Evict the single oldest auto-sourced memory to make room -- never a
-        # manual one. If everything is manual, just let it grow past the cap.
-        oldest_auto = next(
-            (memory for memory in reversed(existing) if memory.source == MemorySource.AUTO), None
-        )
-        if oldest_auto is not None:
-            await db.delete(oldest_auto)
+    if source == MemorySource.MANUAL:
+        if usage.manual.used_chars + len(content) > usage.manual.cap_chars:
+            raise MemoryQuotaError(
+                f"Your own notes are full ({usage.manual.share_pct}% of your memory allowance). "
+                "Delete one to add another."
+            )
+    else:
+        if len(content) > usage.auto.cap_chars:
+            return None
+        # Dedup against everything in this scope: shared, or this agent's own.
+        if _is_duplicate(content, await list_memories(db, user_id, scope=agent_id or "shared")):
+            return None
+        overflow = usage.auto.used_chars + len(content) - usage.auto.cap_chars
+        if overflow > 0:
+            oldest_first = await db.scalars(
+                select(UserMemory)
+                .where(UserMemory.user_id == user_id, UserMemory.source == MemorySource.AUTO)
+                .order_by(UserMemory.created_at)
+            )
+            for memory in oldest_first:
+                if overflow <= 0:
+                    break
+                overflow -= len(memory.content)
+                await db.delete(memory)
             await db.flush()
 
     memory = UserMemory(user_id=user_id, agent_id=agent_id, content=content, source=source)
     db.add(memory)
     await db.flush()
     return memory
+
+
+async def clear_auto_memories(db: AsyncSession, user_id: uuid.UUID) -> None:
+    await db.execute(
+        delete(UserMemory).where(UserMemory.user_id == user_id, UserMemory.source == MemorySource.AUTO)
+    )
 
 
 async def delete_memory(db: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UUID) -> None:
@@ -105,10 +201,20 @@ async def get_memory_context_block(
     return "\n\n".join(parts) or None
 
 
+def _clean_facts(raw) -> list[str]:
+    facts = []
+    for fact in raw if isinstance(raw, list) else []:
+        if not isinstance(fact, str):
+            continue
+        fact = fact.strip().rstrip(".")
+        if MIN_AUTO_FACT_CHARS <= len(fact) <= MAX_AUTO_FACT_CHARS and not _TOPIC_NOTE.match(fact):
+            facts.append(fact)
+    return facts[:MAX_AUTO_FACTS_PER_EXCHANGE]
+
+
 async def extract_and_save_memories(
     user_id: uuid.UUID,
     message: str,
-    answers: list[str],
     target: Target,
     agent_id: uuid.UUID | None = None,
 ) -> None:
@@ -119,7 +225,12 @@ async def extract_and_save_memories(
     the time this runs. Any failure (bad JSON, provider error, whatever) is
     logged and swallowed -- same isolation convention as every other
     best-effort call in chat/router.py (judge calls, web search, deep research).
+
+    Only the user's own message is read: facts the assistant stated, or topics
+    the user merely asked about, are not facts about the user.
     """
+    if not _FIRST_PERSON.search(message):
+        return
     try:
         # Re-check here, not just at the scheduling call site -- this runs as a
         # BackgroundTask after the response is gone, and the user could disable
@@ -130,12 +241,16 @@ async def extract_and_save_memories(
                 return
 
         prompt = (
-            "Based on this exchange, extract 0-3 short, durable facts about the user: "
-            "identity, stated preferences, communication style, or recurring context. "
-            "Do NOT include transient details specific to this one exchange. "
-            "Output ONLY a JSON array of strings, nothing else -- an empty array if "
-            "nothing durable stands out.\n\n"
-            f"User: {message}\n\n" + "\n\n".join(answers)
+            "Below is a message a user sent to an assistant. Extract at most 2 facts about the "
+            "USER THEMSELVES that they stated outright and that will still matter in a month: "
+            "their role or profession, tools and languages they use, location, long-term goals, "
+            "lasting preferences about how answers should be written, hard constraints.\n"
+            "NEVER extract: what they asked about, topics or tasks in this conversation, "
+            "anything the assistant said, opinions about a reply, one-off details, or guesses.\n"
+            "Each fact: one short sentence under 20 words, starting with 'The user' or a verb.\n"
+            "Output ONLY a JSON array of strings. Output [] when nothing qualifies -- that is "
+            "the right answer most of the time.\n\n"
+            f"Message:\n\"\"\"\n{message[:1500]}\n\"\"\""
         )
         text = ""
         async for chunk in target.adapter.stream_chat(
@@ -145,16 +260,13 @@ async def extract_and_save_memories(
 
         # Models often wrap the array in prose or a code fence.
         start, end = text.find("["), text.rfind("]")
-        facts = json.loads(text[start : end + 1]) if start != -1 and end > start else []
-        if not isinstance(facts, list) or not facts:
+        facts = _clean_facts(json.loads(text[start : end + 1])) if start != -1 and end > start else []
+        if not facts:
             return
 
         async with async_session_factory() as session:
             for fact in facts:
-                if isinstance(fact, str) and fact.strip():
-                    await add_memory(
-                        session, user_id, fact.strip(), source=MemorySource.AUTO, agent_id=agent_id
-                    )
+                await add_memory(session, user_id, fact, source=MemorySource.AUTO, agent_id=agent_id)
             await session.commit()
     except Exception as exc:
         print(f"memory extraction failed: {exc!r}")

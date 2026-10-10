@@ -7,6 +7,7 @@ import { ModelField } from '../components/chat/TargetPicker'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Pill } from '../components/ui/Pill'
+import { Select } from '../components/ui/Select'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -387,14 +388,14 @@ export function Routines() {
           )}
           {f.runner === 'agent' ? (
             <div className="flex flex-col gap-1">
-              <select aria-label="Agent" className={fieldClass} value={f.agentId} onChange={(e) => patch({ agentId: e.target.value })}>
+              <Select aria-label="Agent" value={f.agentId} onChange={(e) => patch({ agentId: e.target.value })}>
                 <option value="">Select agent…</option>
                 {runnableAgents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
                   </option>
                 ))}
-              </select>
+              </Select>
               {selectedAgent?.default_provider && (
                 <span className="font-body text-xs text-on-surface-low">
                   Runs on {PROVIDER_LABELS[selectedAgent.default_provider]} · {selectedAgent.default_model}
@@ -411,9 +412,8 @@ export function Routines() {
             </p>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <select
+              <Select
                 aria-label="Provider"
-                className={clsx(fieldClass, 'w-auto')}
                 value={provider}
                 onChange={(e) => patch({ provider: e.target.value as Provider, model: '' })}
               >
@@ -422,7 +422,7 @@ export function Routines() {
                     {PROVIDER_LABELS[p]}
                   </option>
                 ))}
-              </select>
+              </Select>
               <ModelField provider={provider} model={f.model} onChange={(model) => patch({ model })} />
             </div>
           )}
@@ -455,10 +455,10 @@ export function Routines() {
                 value={Number.isFinite(f.every) ? f.every : ''}
                 onChange={(e) => patch({ every: e.target.valueAsNumber })}
               />
-              <select aria-label="Unit" className={clsx(fieldClass, 'w-auto')} value={f.unit} onChange={(e) => patch({ unit: e.target.value as FormState['unit'] })}>
+              <Select aria-label="Unit" value={f.unit} onChange={(e) => patch({ unit: e.target.value as FormState['unit'] })}>
                 <option value="minutes">minutes</option>
                 <option value="hours">hours</option>
-              </select>
+              </Select>
               <span className="font-body text-xs text-on-surface-low">At least 5 minutes.</span>
             </div>
           )}

@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { ChevronDown, X } from 'lucide-react'
 import { Button } from '../ui/Button'
 import { Checkbox } from '../ui/checkbox'
+import { Select } from '../ui/Select'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { PROVIDER_LABELS, targetKey, type Provider } from '../../lib/chat'
 import { listAgents, type Agent } from '../../lib/agents'
@@ -54,27 +55,22 @@ export function ModelField({ provider, model, onChange }: { provider: Provider |
 
   if (status === 'loading') {
     return (
-      <select aria-label="Model" disabled className={clsx(inputClasses, 'min-w-40 flex-1')}>
+      <Select aria-label="Model" disabled className="min-w-40 flex-1">
         <option>Loading models…</option>
-      </select>
+      </Select>
     )
   }
 
   if (status === 'ready') {
     return (
-      <select
-        aria-label="Model"
-        value={model}
-        onChange={(e) => onChange(e.target.value)}
-        className={clsx(inputClasses, 'min-w-40 flex-1')}
-      >
+      <Select aria-label="Model" value={model} onChange={(e) => onChange(e.target.value)} className="min-w-40 flex-1">
         <option value="">Select model…</option>
         {models.map((m) => (
           <option key={m.id} value={m.id}>
             {m.display_name}
           </option>
         ))}
-      </select>
+      </Select>
     )
   }
 
@@ -227,35 +223,29 @@ export function TargetPicker({
       <PopoverContent align="end" className="w-80">
         <div className="flex flex-wrap items-center gap-2">
           {agentMode && (
-            <select
-              aria-label="Agent"
-              value={agentId}
-              onChange={(e) => setAgentId(e.target.value)}
-              className={inputClasses}
-            >
+            <Select aria-label="Agent" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
               <option value="">Select agent…</option>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
-          <select
+          <Select
             aria-label="Provider"
             value={provider}
             onChange={(e) => {
               setProvider(e.target.value as Provider)
               setModel('')
             }}
-            className={inputClasses}
           >
             {activeProviders.map((p) => (
               <option key={p} value={p}>
                 {PROVIDER_LABELS[p]}
               </option>
             ))}
-          </select>
+          </Select>
           <ModelField provider={provider} model={model} onChange={setModel} />
           <Button variant="secondary" onClick={confirmAdd} disabled={addDisabled}>
             Add

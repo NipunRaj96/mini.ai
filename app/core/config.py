@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     allow_private_mcp_urls: bool = False
     # Daily allowances for the platform's own Groq (titles) and Tavily (search
     # fallback) keys. A user's own Tavily key is never limited here.
+    # Each user's memory allowance, in characters (~4 per token): everything saved
+    # is sent with every chat, so it is a hard budget, split between notes the
+    # user wrote and notes the app learned on its own.
+    memory_budget_chars: int = 6000
+    memory_manual_share_pct: int = 60
     system_titles_per_user_daily: int = 40
     system_searches_per_user_daily: int = 30
     system_calls_global_daily: int = 3000

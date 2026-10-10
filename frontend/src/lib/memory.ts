@@ -12,6 +12,23 @@ export interface Memory {
   created_at: string
 }
 
+export interface MemoryBucketUsage {
+  used_chars: number
+  cap_chars: number
+  /** This bucket's slice of the whole allowance. */
+  share_pct: number
+  /** How full the bucket itself is, 0-100. */
+  fill_pct: number
+}
+
+export interface MemoryUsage {
+  budget_chars: number
+  used_chars: number
+  used_pct: number
+  manual: MemoryBucketUsage
+  auto: MemoryBucketUsage
+}
+
 export interface MemorySettings {
   enabled: boolean
 }
@@ -30,6 +47,14 @@ export function addMemory(content: string, agentId?: string): Promise<Memory> {
 
 export function deleteMemory(id: string): Promise<void> {
   return apiFetch<void>(`/api/v1/memory/${id}`, { method: 'DELETE' })
+}
+
+export function getMemoryUsage(): Promise<MemoryUsage> {
+  return apiFetch<MemoryUsage>('/api/v1/memory/usage')
+}
+
+export function clearAutoMemories(): Promise<void> {
+  return apiFetch<void>('/api/v1/memory?source=auto', { method: 'DELETE' })
 }
 
 export function getMemorySettings(): Promise<MemorySettings> {

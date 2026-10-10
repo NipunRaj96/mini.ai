@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import clsx from 'clsx'
 import { Check } from 'lucide-react'
 import { McpServersSection } from '../components/settings/McpServersSection'
 import { SkillsSection } from '../components/settings/SkillsSection'
@@ -7,12 +8,12 @@ import {
   bannerClasses,
   deleteButtonClasses,
   fieldLabelClasses,
-  inputClasses,
   textButtonClasses,
 } from '../components/settings/styles'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Pill } from '../components/ui/Pill'
+import { Select } from '../components/ui/Select'
 import { ApiError } from '../lib/api'
 import { PROVIDER_LABELS } from '../lib/chat'
 import {
@@ -28,15 +29,22 @@ import {
 } from '../lib/keys'
 import {
   addMemory,
+  clearAutoMemories,
   deleteMemory,
   getMemorySettings,
+  getMemoryUsage,
   listMemories,
   updateMemorySettings,
   type Memory,
+  type MemoryBucketUsage,
+  type MemoryUsage,
 } from '../lib/memory'
 import { getUsageEvents, getUsageSummary, type UsageEvent, type UsageSummary } from '../lib/usage'
 
 const PROVIDERS = Object.keys(PROVIDER_LABELS) as Provider[]
+
+const EVENTS_FIRST_PAGE = 15
+const EVENTS_NEXT_PAGE = 25
 
 const KEY_PAGES: Record<Provider, string> = {
   groq: 'https://console.groq.com/keys',
@@ -51,6 +59,10 @@ const KEY_PAGES: Record<Provider, string> = {
 function formatUsd(value: number | null): string {
   if (value === null) return '—'
   return `$${value.toFixed(4)}`
+}
+
+function formatEventDate(iso: string): string {
+  return new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 }
 
 function describeWorkingKey(check: KeyCheck): string {
@@ -199,21 +211,20 @@ function KeysSection() {
             <label htmlFor="key-provider" className={fieldLabelClasses}>
               Provider
             </label>
-            <select
+            <Select
               id="key-provider"
               value={provider}
               onChange={(e) => {
                 setProvider(e.target.value as Provider)
                 setCheckError(null)
               }}
-              className={inputClasses}
             >
               {PROVIDERS.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_LABELS[p]}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <Input label="Label" placeholder="Optional — e.g. Work" value={label} onChange={(e) => setLabel(e.target.value)} />
           <div>
@@ -331,15 +342,34 @@ function UsageSection() {
   const [summaryError, setSummaryError] = useState<string | null>(null)
   const [events, setEvents] = useState<UsageEvent[] | null>(null)
   const [eventsError, setEventsError] = useState<string | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
 
   useEffect(() => {
     getUsageSummary()
       .then(setSummary)
       .catch((err) => setSummaryError(err instanceof ApiError ? err.message : 'Failed to load usage summary.'))
-    getUsageEvents(50)
-      .then(setEvents)
+    getUsageEvents(EVENTS_FIRST_PAGE)
+      .then((page) => {
+        setEvents(page)
+        setHasMore(page.length === EVENTS_FIRST_PAGE)
+      })
       .catch((err) => setEventsError(err instanceof ApiError ? err.message : 'Failed to load usage events.'))
   }, [])
+
+  async function handleShowMore() {
+    setLoadingMore(true)
+    setEventsError(null)
+    try {
+      const page = await getUsageEvents(EVENTS_NEXT_PAGE, events?.length ?? 0)
+      setEvents((prev) => [...(prev ?? []), ...page])
+      setHasMore(page.length === EVENTS_NEXT_PAGE)
+    } catch (err) {
+      setEventsError(err instanceof ApiError ? err.message : 'Failed to load usage events.')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   return (
     <section>
@@ -412,35 +442,123 @@ function UsageSection() {
       ) : events.length === 0 ? (
         <p className="font-body text-sm text-on-surface-mid">No usage events yet.</p>
       ) : (
-        <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="border-b border-rail-border/60">
-              <th className="py-1.5 font-body text-xs font-medium text-on-surface-mid">Provider</th>
-              <th className="py-1.5 font-body text-xs font-medium text-on-surface-mid">Model</th>
-              <th className="py-1.5 font-body text-xs font-medium text-on-surface-mid">Latency</th>
-              <th className="py-1.5 font-body text-xs font-medium text-on-surface-mid">Cost</th>
-              <th className="py-1.5 font-body text-xs font-medium text-on-surface-mid">Date</th>
-            </tr>
-          </thead>
-          <tbody>
-            {events.map((event) => (
-              <tr key={event.id} className="border-b border-rail-border/60">
-                <td className="py-1.5 font-body text-sm text-on-surface">{PROVIDER_LABELS[event.provider]}</td>
-                <td className="py-1.5 font-mono text-xs text-on-surface-mid">{event.model}</td>
-                <td className="py-1.5 font-body text-sm text-on-surface-mid">{event.latency_ms}ms</td>
-                <td className="py-1.5 font-body text-sm text-on-surface-mid">{formatUsd(event.cost_estimate_usd)}</td>
-                <td className="py-1.5 font-body text-sm text-on-surface-mid">{new Date(event.created_at).toLocaleString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <>
+          <p className="mb-2 font-body text-xs text-on-surface-mid">
+            Latest {events.length} request{events.length === 1 ? '' : 's'}
+          </p>
+          <div
+            role="region"
+            aria-label="Recent requests"
+            tabIndex={0}
+            className="max-h-[22rem] overflow-auto rounded-lg border border-rail-border/70"
+          >
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr>
+                  {['Provider', 'Model', 'Latency', 'Cost', 'Date'].map((h) => (
+                    <th
+                      key={h}
+                      className="sticky top-0 border-b border-rail-border/60 bg-surface px-3 py-1.5 font-body text-xs font-medium text-on-surface-mid"
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((event) => (
+                  <tr key={event.id} className="border-b border-rail-border/60 last:border-b-0">
+                    <td className="px-3 py-1.5 font-body text-sm text-on-surface">{PROVIDER_LABELS[event.provider]}</td>
+                    <td className="px-3 py-1.5 font-mono text-xs text-on-surface-mid">{event.model}</td>
+                    <td className="px-3 py-1.5 font-body text-sm tabular-nums text-on-surface-mid">{event.latency_ms}ms</td>
+                    <td className="px-3 py-1.5 font-body text-sm tabular-nums text-on-surface-mid">{formatUsd(event.cost_estimate_usd)}</td>
+                    <td
+                      title={new Date(event.created_at).toLocaleString()}
+                      className="whitespace-nowrap px-3 py-1.5 font-body text-sm text-on-surface-mid"
+                    >
+                      {formatEventDate(event.created_at)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {hasMore && (
+            <div className="mt-3">
+              <Button variant="secondary" onClick={() => void handleShowMore()} loading={loadingMore}>
+                Show more
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </section>
   )
 }
 
+const NEARLY_FULL_PCT = 90
+
+function MemoryMeter({ usage }: { usage: MemoryUsage }) {
+  const buckets: { key: 'manual' | 'auto'; label: string; bucket: MemoryBucketUsage }[] = [
+    { key: 'manual', label: 'Written by you', bucket: usage.manual },
+    { key: 'auto', label: 'Learned automatically', bucket: usage.auto },
+  ]
+  const nearlyFull = (b: MemoryBucketUsage) => b.fill_pct >= NEARLY_FULL_PCT
+
+  return (
+    <div className="mb-4 rounded-lg border border-rail-border/70 bg-surface p-4">
+      <p className="mb-2 font-body text-xs text-on-surface-mid">Memory {Math.round(usage.used_pct)}% used</p>
+      <div
+        role="progressbar"
+        aria-label="Memory used"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(usage.used_pct)}
+        className="mb-3 flex h-2 overflow-hidden rounded-pill bg-rail-elevated"
+      >
+        {buckets.map(({ key, bucket }) => (
+          <div
+            key={key}
+            data-testid={`memory-segment-${key}`}
+            style={{ width: `${(bucket.share_pct * bucket.fill_pct) / 100}%` }}
+            className={nearlyFull(bucket) ? 'bg-error' : key === 'manual' ? 'bg-on-surface' : 'bg-on-surface-mid'}
+          />
+        ))}
+      </div>
+      <div className="flex flex-col gap-2.5">
+        {buckets.map(({ key, label, bucket }) => (
+          <div key={key}>
+            <p className="mb-1 font-body text-xs text-on-surface-mid">
+              {label} · {Math.round(bucket.fill_pct)}% full (of your {Math.round(bucket.share_pct)}% share)
+            </p>
+            <div
+              role="progressbar"
+              aria-label={label}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(bucket.fill_pct)}
+              className="h-1.5 overflow-hidden rounded-pill bg-rail-elevated"
+            >
+              <div
+                data-testid={`memory-fill-${key}`}
+                style={{ width: `${bucket.fill_pct}%` }}
+                className={clsx('h-full', nearlyFull(bucket) ? 'bg-error' : 'bg-on-surface-mid')}
+              />
+            </div>
+            {nearlyFull(bucket) && (
+              <p className="mt-1 font-body text-xs text-error">Delete a few, or clear automatic ones</p>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function MemorySection() {
   const [memories, setMemories] = useState<Memory[] | null>(null)
+  const [usage, setUsage] = useState<MemoryUsage | null>(null)
+  const [confirmingClear, setConfirmingClear] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [settingsError, setSettingsError] = useState<string | null>(null)
@@ -449,10 +567,17 @@ function MemorySection() {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
+  // A failed usage fetch just hides the meter; the list still works.
+  const refreshUsage = () =>
+    getMemoryUsage()
+      .then(setUsage)
+      .catch(() => setUsage(null))
+
   useEffect(() => {
     listMemories()
       .then(setMemories)
       .catch(() => setMemories([]))
+    void refreshUsage()
     getMemorySettings()
       .then((s) => setEnabled(s.enabled))
       .catch((err) => setSettingsError(err instanceof ApiError ? err.message : 'Failed to load memory settings.'))
@@ -465,6 +590,7 @@ function MemorySection() {
     try {
       const updated = await updateMemorySettings(next)
       setEnabled(updated.enabled)
+      void refreshUsage()
     } catch (err) {
       setEnabled(!next)
       setSettingsError(err instanceof ApiError ? err.message : 'Failed to update memory settings. Please try again.')
@@ -481,6 +607,22 @@ function MemorySection() {
       return
     }
     setMemories((prev) => (prev ?? []).filter((m) => m.id !== memory.id))
+    void refreshUsage()
+  }
+
+  async function handleClearAuto() {
+    setConfirmingClear(false)
+    setListError(null)
+    try {
+      await clearAutoMemories()
+    } catch (err) {
+      setListError(err instanceof ApiError ? err.message : 'Failed to clear automatic memories. Please try again.')
+      return
+    }
+    listMemories()
+      .then(setMemories)
+      .catch(() => undefined)
+    void refreshUsage()
   }
 
   async function handleAdd() {
@@ -491,6 +633,7 @@ function MemorySection() {
       setMemories((prev) => [created, ...(prev ?? [])])
       setContent('')
       setFormOpen(false)
+      void refreshUsage()
     } catch (err) {
       setSaveError(err instanceof ApiError ? err.message : 'Failed to add memory. Please try again.')
     } finally {
@@ -522,6 +665,8 @@ function MemorySection() {
         Remember things about me across conversations
       </label>
 
+      {usage && <MemoryMeter usage={usage} />}
+
       {listError && (
         <p role="alert" className={bannerClasses}>
           {listError}
@@ -544,6 +689,26 @@ function MemorySection() {
         </div>
       )}
 
+      {memories?.some((m) => m.source === 'auto') && (
+        <div className="mb-2 flex items-center justify-end gap-3">
+          {confirmingClear ? (
+            <>
+              <span className="font-body text-xs text-on-surface-mid">Are you sure?</span>
+              <button type="button" onClick={() => void handleClearAuto()} className={textButtonClasses}>
+                Yes, clear
+              </button>
+              <button type="button" onClick={() => setConfirmingClear(false)} className={textButtonClasses}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setConfirmingClear(true)} className={textButtonClasses}>
+              Clear automatic memories
+            </button>
+          )}
+        </div>
+      )}
+
       {memories === null ? (
         <p className="font-body text-sm text-on-surface-mid">Loading…</p>
       ) : memories.length === 0 ? (
@@ -557,7 +722,7 @@ function MemorySection() {
             >
               <div className="flex min-w-0 items-center gap-3">
                 <span className="min-w-0 truncate font-body text-sm text-on-surface">{m.content}</span>
-                <Pill className="shrink-0">{m.source === 'manual' ? 'Manual' : 'Auto'}</Pill>
+                <Pill className="shrink-0">{m.source === 'manual' ? 'You' : 'Auto'}</Pill>
               </div>
               <button
                 type="button"

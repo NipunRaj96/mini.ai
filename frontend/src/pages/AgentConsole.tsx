@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { FileText, Globe, Plug, Telescope, Users, type LucideIcon } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { Pill } from '../components/ui/Pill'
+import { Select } from '../components/ui/Select'
 import { ApiError } from '../lib/api'
 import {
   createAgent,
@@ -584,13 +585,12 @@ export function AgentConsole() {
                     Default model
                   </label>
                   <div className="flex flex-wrap items-start gap-2">
-                    <select
+                    <Select
                       id="agent-default-provider"
                       value={form.defaultProvider}
                       onChange={(e) =>
                         setForm((f) => ({ ...f, defaultProvider: e.target.value as Provider | '', defaultModel: '' }))
                       }
-                      className="rounded-sm border border-rail-border bg-input px-2 py-1.5 font-body text-sm text-on-surface"
                     >
                       <option value="">None</option>
                       {defaultProviderOptions.map((p) => (
@@ -598,7 +598,7 @@ export function AgentConsole() {
                           {PROVIDER_LABELS[p]}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     {form.defaultProvider && (
                       <ModelField
                         provider={form.defaultProvider}

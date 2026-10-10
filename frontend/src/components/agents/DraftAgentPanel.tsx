@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Sparkles } from 'lucide-react'
 import { Button } from '../ui/Button'
+import { Select } from '../ui/Select'
 import { ModelField, useProviderModels } from '../chat/TargetPicker'
 import { ApiError } from '../../lib/api'
 import { draftAgent, type AgentDraft } from '../../lib/agents'
@@ -118,18 +119,17 @@ export function DraftAgentPanel({ providers, onDrafted, initialDescription = '',
             className="mt-3 w-full resize-none rounded-sm border border-[#22242b] bg-input px-3.5 py-2 font-body text-[13px] leading-relaxed text-on-surface placeholder-on-surface-low transition focus:border-[#383b45]"
           />
           <div className="mt-2 flex flex-wrap items-start gap-2">
-            <select
+            <Select
               aria-label="Drafting provider"
               value={provider}
               onChange={(e) => setChoice({ provider: e.target.value, model: '' })}
-              className="rounded-sm border border-rail-border bg-input px-2 py-1.5 font-body text-sm text-on-surface"
             >
               {providers.map((p) => (
                 <option key={p} value={p}>
                   {PROVIDER_LABELS[p]}
                 </option>
               ))}
-            </select>
+            </Select>
             <ModelField provider={provider} model={model} onChange={(m) => setChoice({ provider, model: m })} />
             <Button
               variant="primary"

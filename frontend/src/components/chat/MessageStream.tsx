@@ -1,141 +1,10 @@
 import clsx from 'clsx'
-import { AlertCircle, FileText, GitBranch, Link as LinkIcon, Search } from 'lucide-react'
+import { Search } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
-import type { Parent, Root, Text } from 'mdast'
-import ReactMarkdown from 'react-markdown'
-import { visit } from 'unist-util-visit'
 import { PROVIDER_LABELS, type ChatMessage, type Provider, type ResearchStepData } from '../../lib/chat'
+import { ModelAnswerCard } from './ModelAnswerCard'
 import { ToolTrace, type ServerNames, type TraceStep } from './ToolTrace'
-
-/** router.py's `_format_source_citation` makes the model reproduce document/web
- * citations verbatim as literal `[source: ...]` bracket text in its markdown --
- * matches both `[source: filename.pdf, page 3]` and `[source: https://...]`.
- * This remark plugin (unist-util-visit is already a transitive dep of
- * react-markdown's remark/unified toolchain, so no new package.json entry)
- * rewrites matches in text nodes into `span` nodes carrying the citation value
- * as a hast data attribute, picked up by the `span` entry in MarkdownText's
- * `components` below and rendered as a pill instead of plain text. Streaming
- * text before the closing `]` arrives simply doesn't match yet -- same
- * tolerance as the rest of this file's markdown-mid-stream handling. */
-const CITATION_RE = /\[source:\s*([^\]]+)\]/g
-
-/** Browsing-style markers like `【1†L1-L4】` some models print even when no tool
- * ran -- they point at nothing, so they're dropped before parsing. */
-const FAKE_CITATION_RE = /【[^】]*†[^】]*】/g
-/** Some models wrap real citations in full-width brackets: `【source: url】`. */
-const WIDE_CITATION_RE = /【\s*(source:[^】]+)】/g
-
-function cleanCitations(text: string): string {
-  return text.replace(FAKE_CITATION_RE, '').replace(WIDE_CITATION_RE, '[$1]')
-}
-
-function remarkCitations() {
-  return (tree: Root) => {
-    visit(tree, 'text', (node: Text, index, parent: Parent | null | undefined) => {
-      if (parent == null || index == null) return
-      CITATION_RE.lastIndex = 0
-      if (!CITATION_RE.test(node.value)) return
-      CITATION_RE.lastIndex = 0
-
-      const replacement: Array<Text | ReturnType<typeof citationNode>> = []
-      let lastEnd = 0
-      let match: RegExpExecArray | null
-      while ((match = CITATION_RE.exec(node.value))) {
-        if (match.index > lastEnd) {
-          replacement.push({ type: 'text', value: node.value.slice(lastEnd, match.index) })
-        }
-        replacement.push(citationNode(match[1].trim()))
-        lastEnd = match.index + match[0].length
-      }
-      if (lastEnd < node.value.length) {
-        replacement.push({ type: 'text', value: node.value.slice(lastEnd) })
-      }
-
-      parent.children.splice(index, 1, ...replacement)
-      return index + replacement.length
-    })
-  }
-}
-
-/** A mdast text node whose `data.hName`/`hProperties` tell mdast-util-to-hast
- * (react-markdown's mdast -> hast step) to emit a real `<span
- * data-citation-value="...">` element instead of plain text -- no custom hast
- * node type or rehype handler needed, just the standard hName/hProperties
- * escape hatch every remark plugin uses for this. */
-function citationNode(value: string): Text {
-  return {
-    type: 'text',
-    value,
-    data: { hName: 'span', hProperties: { 'data-citation-value': value } },
-  } as Text
-}
-
-function CitationPill({ value }: { value: string }) {
-  const Icon = /^https?:\/\//.test(value) ? LinkIcon : FileText
-  return (
-    <span
-      title={value}
-      className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-sm bg-input px-1.5 py-0.5 align-middle font-mono text-[0.8em] text-on-surface-mid"
-    >
-      <Icon className="size-3 shrink-0" aria-hidden="true" />
-      <span className="truncate">{value}</span>
-    </span>
-  )
-}
-
-/** Manual Tailwind arbitrary-child-selectors instead of @tailwindcss/typography
- * -- one small, known set of markdown elements to style, not worth a whole
- * plugin for. Links reuse the same neutral mid/hover-high pair Sidebar's own
- * nav links use (no new colors). */
-const MARKDOWN_CLASSNAME = clsx(
-  // no whitespace-pre-wrap here (unlike the plain user-message bubble) --
-  // markdown paragraphs already handle their own line flow, and forcing
-  // pre-wrap would turn every soft line break in the source into a literal
-  // hard break instead of the space CommonMark renders it as.
-  'break-words font-body text-sm text-on-surface',
-  '[&_p]:my-2 [&_p]:first:mt-0 [&_p]:last:mb-0',
-  '[&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5',
-  '[&_li]:my-0.5',
-  '[&_h1]:my-2 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:my-2 [&_h2]:text-base [&_h2]:font-semibold',
-  '[&_h3]:my-2 [&_h3]:text-sm [&_h3]:font-semibold',
-  '[&_strong]:font-semibold',
-  '[&_a]:text-on-surface-mid [&_a]:underline [&_a]:underline-offset-2 [&_a]:transition-colors [&_a]:duration-150 hover:[&_a]:text-on-surface',
-  '[&_code]:rounded-sm [&_code]:bg-input [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.85em]',
-  '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-sm [&_pre]:bg-input [&_pre]:p-[var(--space-sm)]',
-  '[&_pre_code]:whitespace-pre [&_pre_code]:bg-transparent [&_pre_code]:p-0',
-)
-
-/** `streaming` marks the block currently receiving deltas -- shows a blinking
- * cursor right after the text, gone the instant the block finishes (it's
- * removed from the DOM the moment `streaming` turns false, since the caller
- * stops rendering this component for that block at all). */
-function MarkdownText({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  return (
-    <div className={MARKDOWN_CLASSNAME}>
-      <ReactMarkdown
-        remarkPlugins={[remarkCitations]}
-        components={{
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-          span: ({ node: _node, ...props }) => {
-            const citationValue = (props as Record<string, unknown>)['data-citation-value']
-            if (typeof citationValue === 'string') return <CitationPill value={citationValue} />
-            return <span {...props} />
-          },
-        }}
-      >
-        {cleanCitations(text)}
-      </ReactMarkdown>
-      {streaming && (
-        <span
-          data-testid="stream-cursor"
-          aria-hidden="true"
-          className="inline-block h-4 w-[0.5ch] animate-pulse bg-on-surface align-text-bottom"
-        />
-      )}
-    </div>
-  )
-}
 
 export interface StreamBlock {
   key: string
@@ -152,29 +21,6 @@ const FAILED_PREFIX = '(request failed: '
 function failedReason(content: string): string | null {
   if (!content.startsWith(FAILED_PREFIX)) return null
   return content.slice(FAILED_PREFIX.length).replace(/\)$/, '')
-}
-
-function ErrorCallout({ message, onChangeModel }: { message: string; onChangeModel?: () => void }) {
-  return (
-    <div
-      role="alert"
-      className="flex items-start gap-2 rounded-sm border border-rail-border bg-input px-[var(--space-sm)] py-1.5 font-body text-sm text-on-surface-mid"
-    >
-      <AlertCircle className="mt-0.5 size-4 shrink-0 text-error/80" aria-hidden="true" />
-      <div className="flex min-w-0 flex-col items-start gap-1">
-        <p className="break-words">{message}</p>
-        {onChangeModel && (
-          <button
-            type="button"
-            onClick={onChangeModel}
-            className="rounded-sm font-body text-xs text-on-surface underline underline-offset-2 hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-          >
-            Change model
-          </button>
-        )}
-      </div>
-    </div>
-  )
 }
 
 interface MessageStreamProps {
@@ -275,8 +121,17 @@ function groupMessages(messages: ChatMessage[]): Item[] {
   return items
 }
 
-function providerLabel(provider: Provider | null): string {
-  return provider ? PROVIDER_LABELS[provider] : 'assistant'
+function cardLabel(provider: Provider | null, model: string | null): string {
+  return `${provider ? PROVIDER_LABELS[provider] : 'assistant'}${model ? ` · ${model}` : ''}`
+}
+
+/** 1 column until `lg`; then 2 (or 3 from `xl` when 3+ models answered). */
+function gridClass(count: number): string {
+  return clsx(
+    'grid gap-[var(--space-lg)]',
+    count === 2 && 'lg:grid-cols-2',
+    count > 2 && 'lg:grid-cols-2 xl:grid-cols-3',
+  )
 }
 
 export function MessageStream({
@@ -336,42 +191,19 @@ export function MessageStream({
               </div>
             </div>
           ) : (
-            <div
-              key={item.messages[0].id}
-              className={clsx('grid gap-[var(--space-lg)]', item.messages.length > 1 && 'md:grid-cols-2')}
-            >
+            <div key={item.messages[0].id} className={gridClass(item.messages.length)}>
               {item.messages.map((m) => (
-                <div key={m.id} className="group flex flex-col gap-1.5">
-                  <div className="flex min-h-6 items-center gap-2">
-                    <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid">
-                      {providerLabel(m.provider)}
-                      {m.model ? ` · ${m.model}` : ''}
-                    </p>
-                    {onBranch && (
-                      <button
-                        type="button"
-                        onClick={() => onBranch(m.id)}
-                        aria-label="Branch from here"
-                        title="Branch from here"
-                        className={clsx(
-                          'rounded-sm p-1 text-on-surface-low opacity-0 transition-opacity duration-150',
-                          'hover:text-on-surface group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
-                          'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
-                        )}
-                      >
-                        <GitBranch className="size-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                  {m.tool_trace && m.tool_trace.length > 0 && (
-                    <ToolTrace steps={m.tool_trace} serverNames={serverNames} />
-                  )}
-                  {failedReason(m.content) !== null ? (
-                    <ErrorCallout message={failedReason(m.content)!} onChangeModel={onChangeModel} />
-                  ) : (
-                    <MarkdownText text={m.content} />
-                  )}
-                </div>
+                <ModelAnswerCard
+                  key={m.id}
+                  label={cardLabel(m.provider, m.model)}
+                  text={failedReason(m.content) === null ? m.content : ''}
+                  error={failedReason(m.content) ?? undefined}
+                  toolTrace={m.tool_trace}
+                  serverNames={serverNames}
+                  multi={item.messages.length > 1}
+                  onBranch={onBranch && (() => onBranch(m.id))}
+                  onChangeModel={onChangeModel}
+                />
               ))}
             </div>
           ),
@@ -396,19 +228,18 @@ export function MessageStream({
         {toolCalls.length > 0 && <ToolTrace live steps={toolCalls} serverNames={serverNames} />}
 
         {streamBlocks.length > 0 && (
-          <div className={clsx('grid gap-[var(--space-lg)]', streamBlocks.length > 1 && 'md:grid-cols-2')}>
+          <div className={gridClass(streamBlocks.length)}>
             {streamBlocks.map((b) => (
-              <div key={b.key} data-testid={`stream-block-${b.key}`} className="flex flex-col gap-1.5">
-                <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-primary">
-                  {PROVIDER_LABELS[b.provider]} · {b.model}
-                </p>
-                {b.text && <MarkdownText text={b.text} streaming={!b.error} />}
-                {b.error ? (
-                  <ErrorCallout message={b.error} onChangeModel={onChangeModel} />
-                ) : (
-                  !b.text && <MarkdownText text="…" streaming />
-                )}
-              </div>
+              <ModelAnswerCard
+                key={b.key}
+                testId={`stream-block-${b.key}`}
+                label={cardLabel(b.provider, b.model)}
+                text={b.text}
+                error={b.error}
+                streaming
+                multi={streamBlocks.length > 1}
+                onChangeModel={onChangeModel}
+              />
             ))}
           </div>
         )}
