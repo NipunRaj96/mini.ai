@@ -248,13 +248,13 @@ export function Composer({
   return (
     <div
       className={clsx(
-        'absolute inset-x-0 flex justify-center px-[var(--gutter)]',
+        'pointer-events-none absolute inset-x-0 flex justify-center px-[var(--gutter)]',
         centered ? 'inset-y-0 items-center' : 'bottom-0 pb-[var(--gutter)]',
       )}
     >
       <div
         className={clsx(
-          'w-full rounded-lg border bg-surface p-[var(--space-md)] shadow-[var(--shadow-level3)] transition-colors duration-150',
+          'pointer-events-auto w-full rounded-lg border bg-surface p-[var(--space-md)] shadow-[var(--shadow-level3)] transition-colors duration-150',
           centered ? 'max-w-[780px]' : 'max-w-4xl',
           focused ? 'border-rail-border-strong' : 'border-rail-border',
         )}

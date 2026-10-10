@@ -38,7 +38,7 @@ export function PageShell({
     <div className="min-h-screen bg-canvas">
       <main className="mx-auto max-w-4xl px-[var(--gutter)] py-[var(--space-xl)]">
         <div className="mb-[var(--space-lg)] flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1 basis-72">
             <h1 className="font-display text-xl font-medium text-on-surface">{title}</h1>
             {intro && <p className="mt-1 font-body text-sm text-on-surface-mid">{intro}</p>}
           </div>
