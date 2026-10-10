@@ -80,12 +80,12 @@ export function AgentMemoryList({ agentId }: { agentId: string }) {
           placeholder="e.g. I prefer sources from the last 30 days"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          className="min-w-0 flex-1 rounded-sm border border-[#22242b] bg-input px-3 py-1.5 font-body text-[12px] text-on-surface placeholder-on-surface-low focus:border-[#383b45]"
+          className="min-w-0 flex-1 rounded-sm border border-rail-border bg-input px-3 py-1.5 font-body text-[12px] text-on-surface placeholder-on-surface-low focus:border-rail-border-strong"
         />
         <button
           type="submit"
           disabled={!draft.trim()}
-          className="rounded-lg border border-rail-border bg-[#1c1d22] px-3 py-1.5 text-[12px] font-medium text-on-surface-mid transition hover:bg-rail-hover hover:text-on-surface disabled:opacity-50"
+          className="rounded-lg border border-rail-border bg-rail-elevated px-3 py-1.5 text-[12px] font-medium text-on-surface-mid transition hover:bg-rail-hover hover:text-on-surface disabled:opacity-50"
         >
           Remember
         </button>

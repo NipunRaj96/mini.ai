@@ -33,7 +33,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         className={clsx(
           'rounded-sm border bg-input px-3 py-2 font-body text-sm text-on-surface transition-colors duration-150',
           'placeholder:text-on-surface-low',
-          error ? 'border-error focus-visible:border-error' : 'border-rail-border focus-visible:border-[#383b45]',
+          error ? 'border-error focus-visible:border-error' : 'border-rail-border focus-visible:border-rail-border-strong',
           className,
         )}
         {...props}

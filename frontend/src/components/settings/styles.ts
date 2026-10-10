@@ -3,7 +3,7 @@
 
 export const inputClasses =
   'w-full rounded-sm bg-input border border-rail-border px-3 py-2 font-body text-sm text-on-surface ' +
-  'focus-visible:border-[#383b45] transition'
+  'focus-visible:border-rail-border-strong transition'
 
 export const fieldLabelClasses =
   'mb-1.5 block font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid'

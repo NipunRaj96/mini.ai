@@ -1,8 +1,6 @@
 /**
- * mini.ai design tokens — finalized black/dark-grey system (superseded the
- * earlier Espresso Artisan amber/cocoa draft). Values are exact hex from the
- * real Stitch-exported HTML/CSS for the finalized screens — do not invent
- * colors. Dark-mode ONLY — no light theme, no toggle, by explicit product
+ * mini.ai design tokens — near-black neutral system taken from the Stitch
+ * main screen (neutral greys, no blue cast; hairline borders). Dark-mode ONLY — no light theme, no toggle, by explicit product
  * decision. Monochrome neutral palette; emerald green is the ONLY accent,
  * reserved for connected/active/live status indicators (dots, badges) —
  * never for buttons, focus rings, or hover states.
@@ -11,24 +9,25 @@
   color-scheme: dark;
 
   /* Sidebar / structural rail */
-  --color-rail-base: #121316;
+  --color-rail-base: #0c0c0e;
 
   /* Main workspace canvas */
-  --color-canvas-base: #0e0f12;
+  --color-canvas-base: #050505;
 
   /* Elevated surfaces */
-  --color-surface-card: #16171b;
-  --color-surface-subtle: #18191d;
-  --color-surface-hover: #1e2025;
-  --color-input-bg: #151619;
+  --color-surface-card: #101012;
+  --color-surface-subtle: #131315;
+  --color-surface-hover: #1a1a1d;
+  --color-input-bg: #0e0e10;
 
   /* Borders/dividers — one consistent line color throughout */
-  --color-line: #202227;
+  --color-line: #1c1c1f;
+  --color-line-strong: #2e2e32;
 
   /* Text */
-  --color-text-high: #e5e7eb;
-  --color-text-mid: #7a7e87;
-  --color-text-low: #717580;
+  --color-text-high: #ededed;
+  --color-text-mid: #8e9192;
+  --color-text-low: #76797b;
 
   /* Primary action button — light/white pill on dark, not a color */
   --color-primary: #f5f5f5;
@@ -41,14 +40,14 @@
   /* Keyboard focus ring — neutral, not accent (real design reserves green
      for status only; this project's own accessibility bar still requires a
      visible focus-visible outline everywhere). */
-  --color-focus-ring: #a1a5af;
+  --color-focus-ring: #a3a6a8;
 
   /* Error (M3 export pairing — only error uses this) */
   --color-error-on: #ffb4ab;
   --color-error-container: #93000a;
 
   /* Shape */
-  --radius-sm: 8px;
+  --radius-sm: 10px;
   --radius-lg: 16px;
   --radius-pill: 9999px;
 
@@ -64,9 +63,9 @@
   --shadow-level3: 0 16px 36px -8px rgba(0, 0, 0, 0.6);
   --shadow-level4: 0 24px 48px -12px rgba(0, 0, 0, 0.8);
 
-  /* Fonts — Inter only, no Geist */
-  --font-display: 'Inter', system-ui, sans-serif;
-  --font-body: 'Inter', system-ui, sans-serif;
+  /* Fonts — Geist throughout */
+  --font-display: 'Geist Variable', system-ui, sans-serif;
+  --font-body: 'Geist Variable', system-ui, sans-serif;
 }
 
 @media (max-width: 767px) {

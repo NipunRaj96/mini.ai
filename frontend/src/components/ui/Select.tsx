@@ -11,7 +11,7 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
       <select
         className={clsx(
           'w-full appearance-none rounded-sm border border-rail-border bg-input py-2 pl-3 pr-9 font-body text-sm text-on-surface',
-          'transition-colors duration-150 focus-visible:border-[#383b45] disabled:cursor-not-allowed disabled:opacity-60',
+          'transition-colors duration-150 focus-visible:border-rail-border-strong disabled:cursor-not-allowed disabled:opacity-60',
         )}
         {...props}
       >

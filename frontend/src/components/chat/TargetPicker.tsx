@@ -210,15 +210,15 @@ export function TargetPicker({
       <PopoverTrigger
         data-testid="target-picker-trigger"
         className={clsx(
-          'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-3 py-1',
+          'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-pill border px-3 py-1.5',
           'font-display text-[11px] font-medium uppercase tracking-[0.03em] transition-colors duration-150',
-          'border-rail-border bg-rail-elevated text-on-surface-mid hover:text-on-surface',
+          'border-rail-border-strong bg-surface text-on-surface hover:bg-rail-elevated',
           'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
           'data-[state=open]:border-primary data-[state=open]:text-on-surface',
         )}
       >
         {triggerLabel(agentMode, targets)}
-        <ChevronDown className="h-3 w-3" aria-hidden="true" />
+        <ChevronDown className="h-4 w-4 text-on-surface-mid" aria-hidden="true" />
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="flex flex-wrap items-center gap-2">

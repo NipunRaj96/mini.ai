@@ -39,7 +39,7 @@ const POLL_TRIES = 12
 
 const fieldClass =
   'w-full rounded-sm border border-rail-border bg-input px-3 py-2 font-body text-sm text-on-surface ' +
-  'placeholder:text-on-surface-low transition-colors duration-150 focus-visible:border-[#383b45]'
+  'placeholder:text-on-surface-low transition-colors duration-150 focus-visible:border-rail-border-strong'
 const labelClass = 'mb-1.5 block font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid'
 const segmentClass = (active: boolean) =>
   clsx(

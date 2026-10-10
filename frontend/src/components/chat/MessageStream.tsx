@@ -43,8 +43,6 @@ interface MessageStreamProps {
   isEmpty: boolean
   /** No active provider key yet: the empty state becomes setup steps. */
   noKeys?: boolean
-  /** Who will answer, e.g. "Ask anything — gpt-4o-mini will answer." */
-  emptyHint?: string
 }
 
 const KEY_LINKS = [
@@ -143,7 +141,6 @@ export function MessageStream({
   onChangeModel,
   isEmpty,
   noKeys = false,
-  emptyHint = 'Pick a model at the top right and ask anything.',
 }: MessageStreamProps) {
   const items = groupMessages(messages)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -165,12 +162,6 @@ export function MessageStream({
         {isEmpty && noKeys && (
           <div className="flex flex-1 items-center justify-center">
             <ConnectModelCard />
-          </div>
-        )}
-        {isEmpty && !noKeys && (
-          <div className="flex flex-1 flex-col items-center justify-center gap-[var(--space-sm)] text-center">
-            <p className="font-display text-lg font-medium text-on-surface">What can I help with?</p>
-            <p className="font-body text-sm text-on-surface-mid">{emptyHint}</p>
           </div>
         )}
 

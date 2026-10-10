@@ -116,7 +116,7 @@ export function DraftAgentPanel({ providers, onDrafted, initialDescription = '',
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="e.g. Every morning, check Hacker News for AI launches and give me a 5-bullet brief"
-            className="mt-3 w-full resize-none rounded-sm border border-[#22242b] bg-input px-3.5 py-2 font-body text-[13px] leading-relaxed text-on-surface placeholder-on-surface-low transition focus:border-[#383b45]"
+            className="mt-3 w-full resize-none rounded-sm border border-rail-border bg-input px-3.5 py-2 font-body text-[13px] leading-relaxed text-on-surface placeholder-on-surface-low transition focus:border-rail-border-strong"
           />
           <div className="mt-2 flex flex-wrap items-start gap-2">
             <Select

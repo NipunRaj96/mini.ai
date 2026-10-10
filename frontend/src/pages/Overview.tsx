@@ -172,7 +172,7 @@ export function Overview() {
     <div className="min-h-screen bg-canvas">
       <header className="sticky top-0 z-10 border-b border-rail-border bg-canvas/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-[var(--gutter)] py-3">
-          <p className="m-0 font-display text-sm font-medium text-on-surface">mini.ai overview</p>
+          <p className="m-0 font-display text-sm font-medium text-on-surface">Overview</p>
           <Button variant="secondary" onClick={back.go}>
             {back.label}
           </Button>

@@ -1,15 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import clsx from 'clsx'
-import {
-  Activity,
-  Bot,
-  CalendarClock,
-  Inbox,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
-  SquarePen,
-} from 'lucide-react'
+import { Activity, Bot, CalendarClock, Inbox, PanelLeftClose, PanelLeftOpen, Plus, SquarePen } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Avatar, AvatarFallback } from '../ui/avatar'
 import { Checkbox } from '../ui/checkbox'
@@ -22,7 +13,6 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu'
 import { listActions } from '../../lib/actions'
-import { listAgents } from '../../lib/agents'
 import { ApiError } from '../../lib/api'
 import { deleteDocument, listDocuments, uploadDocument, type Document } from '../../lib/docs'
 import type { Conversation } from '../../lib/chat'
@@ -50,12 +40,19 @@ interface SidebarProps {
 }
 
 const NAV_LINKS = [
+  { to: '/agents', label: 'Agent Console', icon: Bot },
   { to: '/routines', label: 'Routines', icon: CalendarClock },
   { to: '/inbox', label: 'Inbox', icon: Inbox },
   { to: '/activity', label: 'Activity', icon: Activity },
 ]
 
 const POLL_PENDING_MS = 60_000
+
+const NAV_ITEM =
+  'flex w-full items-center gap-3 rounded-sm px-3 py-2 text-left font-display text-sm font-medium text-on-surface-mid ' +
+  'transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface'
+
+const SECTION_LABEL = 'font-display text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-low'
 
 /** "Chocolate Bar" — fixed 300px conversation rail. */
 export function Sidebar({
@@ -72,21 +69,11 @@ export function Sidebar({
   onToggleCollapse,
 }: SidebarProps) {
   const navigate = useNavigate()
-  // null = still loading, or the fetch failed -- the card just omits the
-  // count in that case rather than showing a misleading "0" or spinning
-  // forever. A resolved 0 is distinct and renders as "No agents deployed yet".
-  const [deployedCount, setDeployedCount] = useState<number | null>(null)
   const [readyDocs, setReadyDocs] = useState<Document[]>([])
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [pendingCount, setPendingCount] = useState(0)
-
-  useEffect(() => {
-    listAgents()
-      .then((all) => setDeployedCount(all.filter((a) => a.is_deployed).length))
-      .catch(() => setDeployedCount(null))
-  }, [])
 
   // Approvals pile up while the user is away, so recheck on focus and every minute.
   useEffect(() => {
@@ -205,15 +192,6 @@ export function Sidebar({
             <SquarePen className="h-4 w-4" aria-hidden="true" />
           </button>
 
-          <Link
-            to="/agents"
-            aria-label="Agent Console"
-            title="Agent Console"
-            className="mt-1 flex h-8 w-8 items-center justify-center rounded-sm text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
-          >
-            <Bot className="h-4 w-4" aria-hidden="true" />
-          </Link>
-
           {NAV_LINKS.map(({ to, label, icon: Icon }) => {
             const badge = to === '/inbox' && pendingCount > 0
             return (
@@ -263,10 +241,7 @@ export function Sidebar({
       ) : (
         <>
           <div className="flex items-center justify-between px-[var(--space-lg)] pb-[var(--space-md)] pt-[var(--space-lg)]">
-            <span className="inline-flex items-center gap-1.5 font-display text-base tracking-[-0.02em] text-on-surface">
-              mini.ai
-              <span className="h-1.5 w-1.5 rounded-full bg-accent opacity-80" aria-hidden="true" />
-            </span>
+            <span className="font-display text-lg font-semibold tracking-[-0.02em] text-on-surface">mini.ai</span>
             <button
               type="button"
               onClick={onToggleCollapse}
@@ -277,39 +252,14 @@ export function Sidebar({
             </button>
           </div>
 
-          <div className="px-[var(--space-md)]">
-            <button
-              type="button"
-              onClick={onNew}
-              className="w-full rounded-sm px-3 py-2 text-left font-display text-sm font-medium text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
-            >
-              + New conversation
+          <div className="flex flex-col gap-0.5 px-[var(--space-md)]">
+            <button type="button" onClick={onNew} className={NAV_ITEM}>
+              <Plus className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+              <span className="flex-1">New conversation</span>
             </button>
-            <Link
-              to="/agents"
-              className="mt-1 flex items-center gap-2.5 rounded-sm px-3 py-2 transition-colors duration-150 hover:bg-rail-elevated"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-rail-elevated text-on-surface-mid">
-                <Bot className="h-4 w-4" aria-hidden="true" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block font-display text-sm font-medium text-on-surface">Agent Console</span>
-                {deployedCount !== null && (
-                  <span className="block truncate font-body text-xs text-on-surface-low">
-                    {deployedCount === 0 ? 'No agents deployed yet' : `${deployedCount} deployed`}
-                  </span>
-                )}
-              </span>
-            </Link>
             {NAV_LINKS.map(({ to, label, icon: Icon }) => (
-              <Link
-                key={to}
-                to={to}
-                className="mt-0.5 flex items-center gap-2.5 rounded-sm px-3 py-1.5 font-display text-sm font-medium text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
-              >
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center">
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                </span>
+              <Link key={to} to={to} className={NAV_ITEM}>
+                <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
                 <span className="flex-1">{label}</span>
                 {to === '/inbox' && pendingCount > 0 && (
                   <span className="min-w-5 rounded-pill bg-accent px-1.5 text-center text-[11px] font-semibold leading-5 text-on-primary">
@@ -321,11 +271,9 @@ export function Sidebar({
             ))}
           </div>
 
-          <div className="mt-[var(--space-md)] px-[var(--space-md)]">
-            <div className="flex items-center justify-between px-1 pb-1">
-              <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-low">
-                Docs
-              </p>
+          <div className="mx-[var(--space-md)] mt-[var(--space-md)] border-t border-rail-border pt-[var(--space-md)]">
+            <div className="flex items-center justify-between px-3 pb-1">
+              <p className={SECTION_LABEL}>Docs</p>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -354,7 +302,7 @@ export function Sidebar({
             )}
 
             {readyDocs.length === 0 ? (
-              <p className="px-1 py-1 font-body text-xs text-on-surface-low">No documents yet</p>
+              <p className="px-3 py-1 font-body text-xs text-on-surface-low">No documents yet</p>
             ) : (
               <>
                 <label className="flex items-center gap-2 rounded-sm px-1 py-1 transition-colors duration-150 hover:bg-rail-elevated">
@@ -397,13 +345,11 @@ export function Sidebar({
 
           <nav
             aria-label="Conversations"
-            className="mt-[var(--space-md)] flex-1 overflow-y-auto px-[var(--space-sm)]"
+            className="mx-[var(--space-md)] mt-[var(--space-md)] flex-1 overflow-y-auto border-t border-rail-border pt-[var(--space-md)]"
           >
-            <p className="px-2 pb-1 font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-low">
-              Chat History
-            </p>
+            <p className={clsx(SECTION_LABEL, 'px-3 pb-1')}>Chat History</p>
             {conversations.length === 0 ? (
-              <p className="px-2 py-[var(--space-sm)] font-body text-xs text-on-surface-low">No conversations yet</p>
+              <p className="px-3 py-[var(--space-sm)] font-body text-xs text-on-surface-low">No conversations yet</p>
             ) : (
               <ul className="flex flex-col gap-1">
                 {conversations.map((c) => (

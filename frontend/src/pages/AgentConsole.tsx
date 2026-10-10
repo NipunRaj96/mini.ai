@@ -91,8 +91,8 @@ function formFromAgent(agent: AgentDraft): FormState {
 }
 
 const inputClasses =
-  'w-full rounded-sm bg-input border border-[#22242b] px-3.5 py-2 text-[13px] text-on-surface ' +
-  'placeholder-on-surface-low focus:border-[#383b45] focus:outline-none transition'
+  'w-full rounded-sm bg-input border border-rail-border px-3.5 py-2 text-[13px] text-on-surface ' +
+  'placeholder-on-surface-low focus:border-rail-border-strong focus:outline-none transition'
 
 const AGENT_EXAMPLES = [
   'Every morning, brief me on AI news with sources',
@@ -397,14 +397,14 @@ export function AgentConsole() {
           onClick={closePanel}
         >
           <div
-            className="flex h-full w-full max-w-[620px] flex-col overflow-hidden border-l border-rail-border bg-[#111215] shadow-2xl"
+            className="flex h-full w-full max-w-[620px] flex-col overflow-hidden border-l border-rail-border bg-rail shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-shrink-0 items-center justify-between border-b border-rail-border bg-[#131418]/60 px-6 py-5">
+            <div className="flex flex-shrink-0 items-center justify-between border-b border-rail-border bg-rail/60 px-6 py-5">
               <div>
                 <div className="flex items-center gap-2.5">
                   <h2 className="font-display text-[15px] font-medium tracking-tight text-on-surface">Agent Console</h2>
-                  <span className="rounded bg-[#1e2026] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide text-accent border border-accent/20">
+                  <span className="rounded bg-rail-elevated px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide text-accent border border-accent/20">
                     {editingAgent ? (editingAgent.is_deployed ? 'Deployed' : 'Draft') : 'New Draft'}
                   </span>
                 </div>
@@ -451,7 +451,7 @@ export function AgentConsole() {
                     {activeKeys.map((k) => (
                       <div
                         key={k.id}
-                        className="flex flex-col gap-1 rounded-xl border border-[#23252c] bg-surface p-2.5 transition hover:border-[#383b45]"
+                        className="flex flex-col gap-1 rounded-xl border border-rail-border bg-surface p-2.5 transition hover:border-rail-border-strong"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-[12px] font-medium text-on-surface">{PROVIDER_LABELS[k.provider]}</span>
@@ -534,7 +534,7 @@ export function AgentConsole() {
                           className={
                             active
                               ? 'flex items-center justify-center gap-1.5 rounded-lg border border-rail-border bg-rail-hover px-3 py-2 text-center text-[12px] font-medium text-on-surface'
-                              : 'rounded-lg border border-[#22242b] bg-input px-3 py-2 text-center text-[12px] text-on-surface-mid transition hover:border-[#383b45] hover:text-on-surface'
+                              : 'rounded-lg border border-rail-border bg-input px-3 py-2 text-center text-[12px] text-on-surface-mid transition hover:border-rail-border-strong hover:text-on-surface'
                           }
                         >
                           {active && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
@@ -664,7 +664,7 @@ export function AgentConsole() {
                             className={
                               on
                                 ? 'rounded-lg border border-rail-border bg-rail-hover px-2.5 py-1 font-mono text-[11.5px] text-on-surface'
-                                : 'rounded-lg border border-[#22242b] bg-input px-2.5 py-1 font-mono text-[11.5px] text-on-surface-mid hover:border-[#383b45] hover:text-on-surface'
+                                : 'rounded-lg border border-rail-border bg-input px-2.5 py-1 font-mono text-[11.5px] text-on-surface-mid hover:border-rail-border-strong hover:text-on-surface'
                             }
                           >
                             {skill.name}
@@ -684,7 +684,7 @@ export function AgentConsole() {
                     {selectedMcpServers.map((s) => (
                       <span
                         key={s.id}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-rail-border bg-[#191a20] px-2.5 py-1 font-mono text-[11.5px] text-on-surface"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rail-border bg-rail-elevated px-2.5 py-1 font-mono text-[11.5px] text-on-surface"
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                         {s.name}
@@ -740,13 +740,13 @@ export function AgentConsole() {
               )}
             </div>
 
-            <div className="flex flex-shrink-0 items-center justify-between border-t border-rail-border bg-[#131418] p-4">
+            <div className="flex flex-shrink-0 items-center justify-between border-t border-rail-border bg-rail p-4">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSave(false)}
-                  className="rounded-lg border border-rail-border bg-[#1c1d22] px-3 py-1.5 text-[12.5px] font-medium text-on-surface-mid transition hover:bg-rail-hover hover:text-on-surface disabled:opacity-50"
+                  className="rounded-lg border border-rail-border bg-rail-elevated px-3 py-1.5 text-[12.5px] font-medium text-on-surface-mid transition hover:bg-rail-hover hover:text-on-surface disabled:opacity-50"
                 >
                   Save Draft
                 </button>

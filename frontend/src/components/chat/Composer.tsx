@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import clsx from 'clsx'
+import { ArrowUp, Bot, Globe, ScanSearch, Users, Wrench } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Button } from '../ui/Button'
 import type { Agent } from '../../lib/agents'
@@ -37,7 +38,7 @@ function writePref(key: string, on: boolean) {
 
 function pillClass(active: boolean) {
   return clsx(
-    'shrink-0 whitespace-nowrap rounded-pill border px-3 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
+    'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-pill border px-2.5 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
     'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50',
     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
     active
@@ -80,6 +81,8 @@ interface ComposerProps {
   onMentionAgent?: (agent: Agent) => void
   /** At least one active MCP server -- shows the Tools toggle. */
   mcpAvailable?: boolean
+  /** Empty chat: sit in the middle of the screen instead of docked at the bottom. */
+  centered?: boolean
 }
 
 /** Floating input dock: mode toggles + auto-growing textarea. Target
@@ -100,6 +103,7 @@ export function Composer({
   agents = [],
   onMentionAgent,
   mcpAvailable = false,
+  centered = false,
 }: ComposerProps) {
   const [input, setInput] = useState('')
   const [useWebSearch, setUseWebSearch] = useState(false)
@@ -242,85 +246,19 @@ export function Composer({
   }
 
   return (
-    <div className="absolute inset-x-0 bottom-0 flex justify-center px-[var(--gutter)] pb-[var(--gutter)]">
+    <div
+      className={clsx(
+        'absolute inset-x-0 flex justify-center px-[var(--gutter)]',
+        centered ? 'inset-y-0 items-center' : 'bottom-0 pb-[var(--gutter)]',
+      )}
+    >
       <div
         className={clsx(
-          'w-full max-w-4xl rounded-lg border bg-surface p-[var(--space-md)] shadow-[var(--shadow-level3)] transition-colors duration-150',
-          focused ? 'border-[#2f323c]' : 'border-rail-border',
+          'w-full rounded-lg border bg-surface p-[var(--space-md)] shadow-[var(--shadow-level3)] transition-colors duration-150',
+          centered ? 'max-w-[780px]' : 'max-w-4xl',
+          focused ? 'border-rail-border-strong' : 'border-rail-border',
         )}
       >
-        <div className="scrollbar-none mb-[var(--space-sm)] flex flex-nowrap items-center gap-2 overflow-x-auto max-md:pr-6 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]">
-          <button
-            type="button"
-            aria-pressed={agentMode}
-            disabled={streaming}
-            onClick={onToggleAgentMode}
-            className={pillClass(agentMode)}
-          >
-            Agent Mode
-          </button>
-
-          {!hasAgentTargets && (
-            <>
-              <button
-                type="button"
-                aria-pressed={useWebSearch}
-                disabled={streaming}
-                onClick={() => {
-                  setUseWebSearch((v) => !v)
-                  if (!useWebSearch) setUseDeepResearch(false)
-                }}
-                className={pillClass(useWebSearch)}
-              >
-                Web Search
-              </button>
-              <button
-                type="button"
-                aria-pressed={useDeepResearch}
-                disabled={streaming}
-                onClick={() => {
-                  setUseDeepResearch((v) => !v)
-                  if (!useDeepResearch) setUseWebSearch(false)
-                }}
-                className={pillClass(useDeepResearch)}
-              >
-                Deep Research
-              </button>
-            </>
-          )}
-
-          {showTools && (
-            <button
-              type="button"
-              aria-pressed={useMcp}
-              disabled={streaming}
-              title="Let mini.ai use tools from your connected apps"
-              onClick={() => {
-                setUseMcp(!useMcp)
-                writePref(MCP_PREF_KEY, !useMcp)
-              }}
-              className={pillClass(useMcp)}
-            >
-              Tools
-            </button>
-          )}
-          {showAgents && (
-            <button
-              type="button"
-              aria-pressed={useAgents}
-              disabled={streaming}
-              title="Let mini.ai hand parts of a request to your agents"
-              onClick={() => {
-                setUseAgents(!useAgents)
-                writePref(AGENTS_PREF_KEY, !useAgents)
-              }}
-              className={pillClass(useAgents)}
-            >
-              Agents
-            </button>
-          )}
-        </div>
-
         {agentMode && enabledCount >= 2 && (
           <label className="mb-[var(--space-sm)] flex items-center gap-2 font-body text-xs text-on-surface-mid">
             <input
@@ -336,7 +274,7 @@ export function Composer({
           </label>
         )}
 
-        <div className="relative flex items-end gap-[var(--space-sm)]">
+        <div className="relative min-h-16 px-1 pt-1">
           {menuOpen && (
             <MentionMenu
               id="composer-mention-menu"
@@ -370,10 +308,95 @@ export function Composer({
             aria-controls={menuOpen ? 'composer-mention-menu' : undefined}
             aria-activedescendant={menuOpen && menuItems.length > 0 ? `composer-mention-menu-${activeIndex}` : undefined}
             placeholder="Ask anything"
-            className="composer-textarea max-h-60 min-w-0 flex-1 resize-none bg-transparent font-body text-sm text-on-surface placeholder:text-on-surface-low focus:outline-none"
+            className="composer-textarea block max-h-60 w-full resize-none bg-transparent font-body text-base text-on-surface placeholder:text-on-surface-low focus:outline-none"
           />
-          <Button onClick={submit} disabled={!canSend} loading={streaming}>
-            Send
+        </div>
+
+        <div className="mt-[var(--space-sm)] flex items-center justify-between gap-3">
+        <div className="scrollbar-none flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto max-md:pr-6 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]">
+          <button
+            type="button"
+            aria-pressed={agentMode}
+            disabled={streaming}
+            onClick={onToggleAgentMode}
+            className={pillClass(agentMode)}
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            Agent Mode
+          </button>
+
+          {!hasAgentTargets && (
+            <>
+              <button
+                type="button"
+                aria-pressed={useWebSearch}
+                disabled={streaming}
+                onClick={() => {
+                  setUseWebSearch((v) => !v)
+                  if (!useWebSearch) setUseDeepResearch(false)
+                }}
+                className={pillClass(useWebSearch)}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                Web Search
+              </button>
+              <button
+                type="button"
+                aria-pressed={useDeepResearch}
+                disabled={streaming}
+                onClick={() => {
+                  setUseDeepResearch((v) => !v)
+                  if (!useDeepResearch) setUseWebSearch(false)
+                }}
+                className={pillClass(useDeepResearch)}
+              >
+                <ScanSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                Deep Research
+              </button>
+            </>
+          )}
+
+          {showTools && (
+            <button
+              type="button"
+              aria-pressed={useMcp}
+              disabled={streaming}
+              title="Let mini.ai use tools from your connected apps"
+              onClick={() => {
+                setUseMcp(!useMcp)
+                writePref(MCP_PREF_KEY, !useMcp)
+              }}
+              className={pillClass(useMcp)}
+            >
+              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+              Tools
+            </button>
+          )}
+          {showAgents && (
+            <button
+              type="button"
+              aria-pressed={useAgents}
+              disabled={streaming}
+              title="Let mini.ai hand parts of a request to your agents"
+              onClick={() => {
+                setUseAgents(!useAgents)
+                writePref(AGENTS_PREF_KEY, !useAgents)
+              }}
+              className={pillClass(useAgents)}
+            >
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              Agents
+            </button>
+          )}
+        </div>
+          <Button
+            aria-label="Send"
+            onClick={submit}
+            disabled={!canSend}
+            loading={streaming}
+            className="!h-8 !w-8 shrink-0 !rounded-full !p-0"
+          >
+            <ArrowUp className="h-[18px] w-[18px]" aria-hidden="true" />
           </Button>
         </div>
       </div>

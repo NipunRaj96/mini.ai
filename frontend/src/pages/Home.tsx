@@ -401,17 +401,7 @@ export function Home() {
     !(lastMessage?.role === 'user' && lastMessage.content === pendingUserMessage.content)
   const visibleMessages = showPending ? [...messages, pendingUserMessage] : messages
 
-  const enabledTargets = targets.filter((t) => t.enabled)
-  const emptyHint =
-    enabledTargets.length === 0
-      ? undefined
-      : `Ask anything — ${
-          enabledTargets.length === 1
-            ? enabledTargets[0].kind === 'agent'
-              ? enabledTargets[0].agentName
-              : enabledTargets[0].model
-            : `${enabledTargets.length} models`
-        } will answer. Change it any time at the top right.`
+  const emptyScreen = (!activeId || noActiveKeys) && visibleMessages.length === 0 && visibleStreamBlocks.length === 0
 
   const sidebar = (collapsed: boolean, onToggleCollapse: () => void) => (
     <Sidebar
@@ -461,7 +451,7 @@ export function Home() {
       )}
       <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         {(isMobile || !noActiveKeys) && (
-          <div className="flex items-center justify-end gap-2 border-b border-rail-border/60 px-[var(--space-md)] py-[var(--space-sm)]">
+          <div className="flex items-center justify-end gap-2 px-[var(--space-md)] py-[var(--space-md)]">
             {isMobile && (
               <button
                 type="button"
@@ -496,9 +486,8 @@ export function Home() {
           serverNames={serverNames}
           onBranch={(id) => void handleBranch(id)}
           onChangeModel={() => setPickerOpen(true)}
-          isEmpty={(!activeId || noActiveKeys) && visibleMessages.length === 0 && visibleStreamBlocks.length === 0}
+          isEmpty={emptyScreen}
           noKeys={noActiveKeys}
-          emptyHint={emptyHint}
         />
         <Composer
           activeProviders={activeProviders}
@@ -514,6 +503,7 @@ export function Home() {
           agents={deployedAgents}
           onMentionAgent={handleMentionAgent}
           mcpAvailable={mcpAvailable}
+          centered={emptyScreen && !noActiveKeys}
         />
       </div>
     </div>
