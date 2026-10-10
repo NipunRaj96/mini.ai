@@ -546,36 +546,58 @@ async def _send_multi_agent_message(
     if not survivors and not leftover_specs:
         return await _zero_cost_refusal(db, conversation_id, body.content, refusal_text)
 
-    # AgentTarget and TargetSpec both carry .provider/.model.
-    specs_needed = [at for at, _ in survivors] + leftover_specs
+    # Each tagged agent is planned like a single-agent turn, so it brings its own tools,
+    # skills and memory into the debate. They share one lock because their tool calls
+    # all run on this request's DB session.
+    shared_lock = asyncio.Lock()
     try:
-        targets, key_rows = await build_targets(
-            db,
-            user.id,
-            specs_needed,
-            [build_agent_context(agent) for _, agent in survivors]
-            + [DEFAULT_STYLE_PROMPT] * len(leftover_specs),
+        plans = [
+            await plan_turn(
+                db,
+                user,
+                content=body.content,
+                specs=[agent_target],
+                agent=agent,
+                use_docs="docs" in agent.allowed_tools,
+                use_web_search="web_search" in agent.allowed_tools,
+                use_deep_research="deep_research" in agent.allowed_tools
+                and "web_search" not in agent.allowed_tools,
+                allow_delegation=False,
+            )
+            for agent_target, agent in survivors
+        ]
+        leftover_targets, leftover_rows = (
+            await build_targets(db, user.id, leftover_specs, [DEFAULT_STYLE_PROMPT] * len(leftover_specs))
+            if leftover_specs
+            else ([], [])
         )
     except TurnError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from exc
-    agent_by_index: dict[int, AgentResponse] = {i: agent for i, (_, agent) in enumerate(survivors)}
-    for target, (_, agent) in zip(targets, survivors):
+
+    targets = []
+    for plan, (_, agent) in zip(plans, survivors):
+        target = plan.targets[0]
         target.label = agent.name
+        target.system_context = plan.system_context
+        target.tools, target.tool_ctx = plan.tools, plan.tool_ctx
+        if plan.tool_ctx is not None:
+            plan.tool_ctx.lock = shared_lock
+        targets.append(target)
+    targets += leftover_targets
+    key_rows = [plan.key_rows[0] for plan in plans] + list(leftover_rows)
+    agent_by_index: dict[int, AgentResponse] = {i: agent for i, (_, agent) in enumerate(survivors)}
     labels = [agent.name for _, agent in survivors] + [
         f"{spec.provider.value}/{spec.model}" for spec in leftover_specs
     ]
 
-    # Same injection as the raw/single-agent flow, but appended into each
-    # target's own system_context -- for a leftover/raw target (no agent
-    # context at all), memory becomes its only system_context, which is fine.
-    if user.memory_enabled:
+    # Agents already got their memory from plan_turn; a plain model joining the debate
+    # gets it appended to its own context.
+    if user.memory_enabled and leftover_targets:
         memory_block = await get_memory_context_block(db, user.id)
         if memory_block is not None:
-            for target in targets:
+            for target in leftover_targets:
                 target.system_context = (
-                    f"{target.system_context}\n\n{memory_block}"
-                    if target.system_context
-                    else memory_block
+                    f"{target.system_context}\n\n{memory_block}" if target.system_context else memory_block
                 )
 
     is_first_message = await _is_empty(db, conversation_id)
@@ -627,7 +649,9 @@ async def _send_multi_agent_message(
             # actually occur -- guard anyway since send_message's return
             # type is now a union, so a future change here fails loudly
             # instead of an AttributeError on .delta.
-            if isinstance(chunk, (ToolCallEvent, ToolResultEvent)):
+            tool_event = _tool_event_sse(chunk)
+            if tool_event is not None:
+                yield tool_event
                 continue
             if chunk.error:
                 yield _target_error_sse(chunk)

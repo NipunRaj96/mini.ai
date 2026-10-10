@@ -30,7 +30,7 @@ export function deleteDocument(id: string): Promise<void> {
 }
 
 /** XHR rather than fetch: it is the only browser API that reports upload progress. */
-function postFile(file: File, onProgress?: (percent: number) => void): Promise<{ status: number; statusText: string; body: string }> {
+function postFile(file: File, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<{ status: number; statusText: string; body: string }> {
   return new Promise((resolve, reject) => {
     const form = new FormData()
     form.append('file', file)
@@ -45,12 +45,18 @@ function postFile(file: File, onProgress?: (percent: number) => void): Promise<{
     }
     xhr.onload = () => resolve({ status: xhr.status, statusText: xhr.statusText, body: xhr.responseText })
     xhr.onerror = () => reject(new Error('network error'))
+    xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'))
+    signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(form)
   })
 }
 
-export async function uploadDocument(file: File, onProgress?: (percent: number) => void): Promise<Document> {
-  let res = await postFile(file, onProgress)
+export async function uploadDocument(
+  file: File,
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
+): Promise<Document> {
+  let res = await postFile(file, onProgress, signal)
 
   if (res.status === 401) {
     try {
@@ -58,7 +64,7 @@ export async function uploadDocument(file: File, onProgress?: (percent: number) 
     } catch {
       throw new AuthError()
     }
-    res = await postFile(file, onProgress)
+    res = await postFile(file, onProgress, signal)
   }
 
   if (res.status < 200 || res.status >= 300) {

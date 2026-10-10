@@ -54,22 +54,21 @@ const NAV_ITEM =
 
 /** A document that is not ready yet: a progress bar while it uploads and is read, or why it failed. */
 function DocRow({ name, percent, error, onDismiss }: { name: string; percent?: number; error?: string; onDismiss: () => void }) {
+  const label = error ? `Remove ${name}` : `Cancel ${name}`
   return (
     <li className="flex h-8 shrink-0 flex-col justify-center gap-0.5 pl-3 pr-2" title={error ?? `${name} — ${percent}%`}>
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-body text-xs text-on-surface-mid">{name}</span>
-        {error ? (
-          <button
-            type="button"
-            aria-label={`Remove ${name}`}
-            onClick={onDismiss}
-            className="rounded-sm px-1 font-body text-xs text-on-surface-low hover:text-error"
-          >
-            ×
-          </button>
-        ) : (
-          <span className="font-body text-[11px] tabular-nums text-on-surface-low">{percent}%</span>
-        )}
+        {!error && <span className="font-body text-[11px] tabular-nums text-on-surface-low">{percent}%</span>}
+        <button
+          type="button"
+          aria-label={label}
+          title={error ? 'Remove' : 'Cancel'}
+          onClick={onDismiss}
+          className="rounded-sm px-1 font-body text-xs text-on-surface-low hover:text-error"
+        >
+          ×
+        </button>
       </div>
       {error ? (
         <p className="m-0 truncate font-body text-[11px] text-error">{error}</p>
@@ -106,7 +105,7 @@ export function Sidebar({
   onToggleCollapse,
 }: SidebarProps) {
   const navigate = useNavigate()
-  const { docs, uploads, upload, remove, dismissUpload } = useDocuments()
+  const { docs, uploads, upload, cancelUpload, remove, dismissUpload } = useDocuments()
   const [docError, setDocError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [pendingCount, setPendingCount] = useState(0)
@@ -150,6 +149,11 @@ export function Sidebar({
     if (selectedDocIds.includes(doc.id)) {
       onSelectedDocsChange(selectedDocIds.filter((id) => id !== doc.id))
     }
+  }
+
+  async function cancelProcessing(doc: Document) {
+    const failure = await remove(doc)
+    if (failure) setDocError(failure)
   }
 
   function toggleSelectAll(checked: boolean) {
@@ -334,7 +338,7 @@ export function Sidebar({
                       name={u.name}
                       percent={u.error ? undefined : uploadPercent(u)}
                       error={u.error}
-                      onDismiss={() => dismissUpload(u.id)}
+                      onDismiss={() => (u.error ? dismissUpload(u.id) : cancelUpload(u.id))}
                     />
                   ))}
                   {docs.map((doc) =>
@@ -363,7 +367,8 @@ export function Sidebar({
                         name={doc.filename}
                         percent={doc.status === 'failed' ? undefined : docPercent(doc)}
                         error={doc.status === 'failed' ? (doc.error_message ?? "Couldn't read this file.") : undefined}
-                        onDismiss={() => void handleDeleteDoc(doc)}
+                        // Still being read: cancelling just removes it, no confirmation needed.
+                        onDismiss={() => void (doc.status === 'failed' ? handleDeleteDoc(doc) : cancelProcessing(doc))}
                       />
                     ),
                   )}

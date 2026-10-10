@@ -217,6 +217,54 @@ async def call_mcp_tool(server: McpServer, tool_name: str, args: dict) -> str:
         return f"tool failed: {_safe_error_message(exc)}"
 
 
+# Every offered tool's definition is resent on every model call, and small models
+# have tight per-request limits: ~8k chars of definitions is about 2k tokens.
+MCP_TOOL_BUDGET_CHARS = 8000
+_DESCRIPTION_CHARS = 300
+_PARAM_DESCRIPTION_CHARS = 120
+
+
+def _slim(schema):
+    """Same schema, with the long prose in parameter descriptions cut short."""
+    if isinstance(schema, dict):
+        return {
+            k: (v[:_PARAM_DESCRIPTION_CHARS] if k == "description" and isinstance(v, str) else _slim(v))
+            for k, v in schema.items()
+        }
+    if isinstance(schema, list):
+        return [_slim(v) for v in schema]
+    return schema
+
+
+def _tool_cost(tool: ToolDef) -> int:
+    return len(tool.name) + len(tool.description) + len(json.dumps(tool.parameters))
+
+
+def select_mcp_tools(defs: list[ToolDef], query: str, budget: int = MCP_TOOL_BUDGET_CHARS) -> list[ToolDef]:
+    """The connected tools worth offering for this message. All of them when they fit;
+    otherwise the most relevant first -- tools of a server the message names, then
+    tools whose name or description shares words with it -- until the budget is spent.
+    The rest stay out of the request (and can't be called), so a long tool list never
+    crowds out the conversation itself."""
+    slim = [ToolDef(t.name, t.description[:_DESCRIPTION_CHARS], _slim(t.parameters)) for t in defs]
+    if sum(_tool_cost(t) for t in slim) <= budget:
+        return slim
+    lowered, words = query.lower(), set(re.findall(r"[a-z0-9]{3,}", query.lower()))
+
+    def score(tool: ToolDef) -> int:
+        server = re.match(r"\[(.+?)\]", tool.description)
+        named = 5 if server and server.group(1).lower() in lowered else 0
+        return named + len(words & set(re.findall(r"[a-z0-9]{3,}", f"{tool.name} {tool.description}".lower())))
+
+    chosen, used = set(), 0
+    for i in sorted(range(len(slim)), key=lambda i: (-score(slim[i]), i)):
+        cost = _tool_cost(slim[i])
+        if used + cost <= budget:
+            chosen.add(i)
+            used += cost
+    return [t for i, t in enumerate(slim) if i in chosen]
+
+
 @dataclass
 class McpToolset:
     defs: list[ToolDef]
@@ -415,7 +463,7 @@ async def plan_turn(
     mcp_origins: dict = {}
     if (agent is not None and mcp_server_ids) or (agent is None and use_mcp):
         toolset = await mcp_tools(db, user.id, mcp_server_ids)
-        tools += toolset.defs
+        tools += select_mcp_tools(toolset.defs, content)
         extra_executors.update(toolset.executors)
         needs_approval |= toolset.gated
         mcp_origins = toolset.origins

@@ -247,7 +247,8 @@ async def execute_tool(name: str, args: dict, ctx: ToolContext) -> str:
         return f"tool failed: unknown tool '{name}'"
     lock = getattr(ctx, "lock", None)
     try:
-        if lock is None:
+        # MCP calls never touch the DB session, so they needn't queue behind it.
+        if lock is None or name.startswith("mcp_"):
             return await executor(args, ctx) if executor else await extra(args or {})
         async with lock:
             return await executor(args, ctx) if executor else await extra(args or {})

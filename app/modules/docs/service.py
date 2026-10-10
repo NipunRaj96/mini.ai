@@ -47,6 +47,10 @@ class NoTextError(Exception):
     pass
 
 
+class DocumentGone(Exception):
+    """The user cancelled (deleted) the document while it was still being read."""
+
+
 async def _chunk_embed_and_store(
     db: AsyncSession,
     document_id: uuid.UUID,
@@ -96,6 +100,8 @@ async def ingest_document(
 
     async def report(progress: int) -> None:
         # Committed as we go so the page can poll it; a failure below removes the partial chunks.
+        if await db.get(Document, document_id, populate_existing=True) is None:
+            raise DocumentGone
         document.progress = progress
         await db.commit()
 
@@ -118,6 +124,9 @@ async def ingest_document(
         await db.rollback()
         await db.execute(delete(Chunk).where(Chunk.document_id == document_id))
         document = await db.get(Document, document_id)
+        if document is None:  # cancelled: nothing left to mark
+            await db.commit()
+            return
         document.status = DocumentStatus.FAILED
         document.error_message = NO_TEXT if isinstance(exc, NoTextError) else READ_FAILED
         await db.commit()

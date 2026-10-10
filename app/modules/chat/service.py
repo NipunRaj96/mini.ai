@@ -119,6 +119,9 @@ class Target:
     system_context: str | None = None
     # Shown on the answer card instead of the model name: an agent's name.
     label: str | None = None
+    # This target's own tools (an agent's), used instead of the turn-wide ones.
+    tools: list[ToolDef] | None = None
+    tool_ctx: "ToolContext | None" = None
     # Set by send_message once its assistant Message is persisted -- lets a
     # caller (router.py's record_usage calls) link the usage event to the
     # exact message it billed for, without a second re-query.
@@ -342,6 +345,8 @@ async def _stream_target(
     # so a later round's finished chunk simply supersedes it.
     target_id = id(target)
     history = list(provider_messages)
+    tools = target.tools if target.tools is not None else tools
+    tool_ctx = target.tool_ctx if target.tool_ctx is not None else tool_ctx
     try:
         if getattr(tool_ctx, "force_first_tool", None):
             question = next((m.content for m in reversed(history) if m.role == "user"), "")
