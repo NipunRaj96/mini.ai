@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "A single, BYOK workspace for chatting with any provider's models, building your own agents, and letting multiple models/agents collaborate in one thread."
 readme = "README.md"
 authors = [{ name = "Nipun Kumar" }]
-license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
