@@ -42,6 +42,8 @@ interface MessageStreamProps {
   onBranch?: (messageId: string) => void
   /** Offered next to a failed target's error. */
   onChangeModel?: () => void
+  /** Live blocks report how much of their text is on screen. */
+  onReveal?: (blockKey: string, shown: number) => void
   isEmpty: boolean
   /** No active provider key yet: the empty state becomes setup steps. */
   noKeys?: boolean
@@ -142,6 +144,7 @@ export function MessageStream({
   serverNames,
   onBranch,
   onChangeModel,
+  onReveal,
   isEmpty,
   noKeys = false,
 }: MessageStreamProps) {
@@ -240,6 +243,7 @@ export function MessageStream({
                 streaming
                 multi={streamBlocks.length > 1}
                 onChangeModel={onChangeModel}
+                onReveal={onReveal && ((shown) => onReveal(b.key, shown))}
               />
             ))}
           </div>

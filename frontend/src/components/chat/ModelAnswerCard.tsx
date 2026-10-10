@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { AlertCircle, Check, Copy, GitBranch } from 'lucide-react'
 import { useId } from 'react'
+import { useSmoothText } from '../../lib/useSmoothText'
 import { MarkdownText } from './MarkdownText'
 import { ToolTrace, type ServerNames, type TraceStep } from './ToolTrace'
 import { useCopy } from './useCopy'
@@ -45,6 +46,8 @@ interface ModelAnswerCardProps {
   testId?: string
   onBranch?: () => void
   onChangeModel?: () => void
+  /** Live card: how many characters are on screen, so the saved answer can carry on from there. */
+  onReveal?: (shown: number) => void
 }
 
 /** One model's answer. Shared by the live stream and persisted history so the
@@ -60,10 +63,13 @@ export function ModelAnswerCard({
   testId,
   onBranch,
   onChangeModel,
+  onReveal,
 }: ModelAnswerCardProps) {
   const titleId = useId()
   const { copied, copy } = useCopy(text)
   const live = streaming && !error
+  const shown = useSmoothText(text, { active: streaming, onProgress: onReveal })
+  const typing = shown.length < text.length
 
   return (
     <article
@@ -117,7 +123,7 @@ export function ModelAnswerCard({
       </header>
       <div className="flex min-w-0 flex-col gap-[var(--space-sm)]">
         {toolTrace && toolTrace.length > 0 && <ToolTrace steps={toolTrace} serverNames={serverNames} />}
-        {(text || live) && <MarkdownText text={text || '…'} streaming={live} />}
+        {(text || live) && <MarkdownText text={shown || '…'} streaming={live || typing} />}
         {error && <ErrorCallout message={error} onChangeModel={onChangeModel} />}
       </div>
     </article>

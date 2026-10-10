@@ -166,6 +166,42 @@ export function Home() {
 
   // Deltas arrive many times a second; applying them once per frame keeps typing and
   // scrolling smooth while several models stream at once.
+  // A fast model can finish before its text has typed out. The live answer then keeps
+  // typing ("settling") and only swaps for the saved copy once it is fully on screen,
+  // so the reply never jumps to its full length.
+  const [settling, setSettling] = useState(false)
+  const revealed = useRef(new Map<string, number>())
+  const blocksRef = useRef<StreamBlock[]>([])
+  blocksRef.current = streamBlocks
+  const settlingRef = useRef(false)
+  settlingRef.current = settling
+  const finishSettling = useCallback(() => {
+    setSettling(false)
+    setStreamingConvId(null)
+    setStreamBlocks([])
+    setResearchSteps([])
+    setToolCalls([])
+  }, [])
+  const allTyped = useCallback(
+    () => blocksRef.current.every((b) => (revealed.current.get(b.key) ?? 0) >= b.text.length),
+    [],
+  )
+  const onReveal = useCallback(
+    (key: string, shown: number) => {
+      revealed.current.set(key, shown)
+      if (settlingRef.current && allTyped()) finishSettling()
+    },
+    [allTyped, finishSettling],
+  )
+  // Switching chats mid-settle: nothing left to watch, show the saved copy.
+  useEffect(() => {
+    if (settlingRef.current) finishSettling()
+  }, [activeId, finishSettling])
+  // Already typed out by the time the stream ended (or nothing to type).
+  useEffect(() => {
+    if (settling && allTyped()) finishSettling()
+  }, [settling, allTyped, finishSettling])
+
   const pendingDeltas = useRef<DeltaData[]>([])
   const deltaFrame = useRef<number | null>(null)
   const flushDeltas = useCallback(() => {
@@ -351,6 +387,8 @@ export function Home() {
     const synthesizeEligible = activeProviders.length >= 3
     if (raw.length > 0) saveLastTargets(raw)
 
+    revealed.current.clear()
+    setSettling(false)
     setStreamBlocks(initialStreamBlocks(enabledTargets))
     setResearchSteps([])
     setToolCalls([])
@@ -412,29 +450,32 @@ export function Home() {
       deltaFrame.current = null
       pendingDeltas.current = []
       setStreaming(false)
-      setStreamingConvId(null)
       setPendingUserMessage(null)
       // No server copy to reconcile with (failed or cut-off turn): keep what the user typed on screen.
       if (!reconciled && activeIdRef.current === convId) setMessages((prev) => (prev.at(-1)?.content === content ? prev : [...prev, pending]))
-      setStreamBlocks([])
-      setResearchSteps([])
-      setToolCalls([])
+      // Let the live answers finish typing before they make way for the saved copies.
+      if (activeIdRef.current === convId) setSettling(true)
+      else finishSettling()
     }
   }
 
   // Only show this turn's live blocks while its own conversation is active —
   // otherwise a background stream would visually bleed into a chat the user
   // switched to.
-  const visibleStreamBlocks = streaming && streamingConvId === activeId ? streamBlocks : []
-  const visibleResearchSteps = streaming && streamingConvId === activeId ? researchSteps : []
-  const visibleToolCalls = streaming && streamingConvId === activeId ? toolCalls : []
+  const liveHere = (streaming || settling) && streamingConvId === activeId
+  const visibleStreamBlocks = liveHere ? streamBlocks : []
+  const visibleResearchSteps = liveHere ? researchSteps : []
+  const visibleToolCalls = liveHere ? toolCalls : []
   // Hidden once the server copy has arrived (a refetch can land mid-stream).
   const lastMessage = messages[messages.length - 1]
   const showPending =
     pendingUserMessage !== null &&
     streamingConvId === activeId &&
     !(lastMessage?.role === 'user' && lastMessage.content === pendingUserMessage.content)
-  const visibleMessages = showPending ? [...messages, pendingUserMessage] : messages
+  // While settling, this turn's saved answers wait behind their still-typing live copies.
+  const lastUserIndex = messages.map((m) => m.role).lastIndexOf('user')
+  const settledMessages = settling && liveHere ? messages.slice(0, lastUserIndex + 1) : messages
+  const visibleMessages = showPending ? [...settledMessages, pendingUserMessage] : settledMessages
 
   const emptyScreen = (!activeId || noActiveKeys) && visibleMessages.length === 0 && visibleStreamBlocks.length === 0
 
@@ -541,6 +582,7 @@ export function Home() {
           serverNames={serverNames}
           onBranch={onBranch}
           onChangeModel={openPicker}
+          onReveal={onReveal}
           isEmpty={emptyScreen}
           noKeys={noActiveKeys}
         />
