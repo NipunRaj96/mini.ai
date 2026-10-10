@@ -31,4 +31,7 @@ class RefreshToken(Base):
     token_hash: Mapped[str] = mapped_column(String, unique=True, nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Set when the token was swapped for a new one (not on logout): lets a request that
+    # raced the swap -- a second tab, a page reloaded mid-refresh -- still succeed briefly.
+    rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

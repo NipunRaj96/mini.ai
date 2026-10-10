@@ -114,9 +114,14 @@ async function performRefresh(): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: refreshToken }),
   })
-  if (!res.ok) {
+  if (res.status === 401 || res.status === 403) {
+    // The server says the session is really over: only then forget it.
     clearTokens()
     throw new AuthError()
+  }
+  if (!res.ok) {
+    // A hiccup (server waking up, rate limit, outage): keep the session for a retry.
+    throw new ApiError(res.status, [{ message: 'Could not reach the server. Retrying…' }])
   }
   const tokens = (await res.json()) as TokenPair
   setTokens(tokens)

@@ -64,17 +64,25 @@ async def login(db: AsyncSession, email: str, password: str) -> tuple[User, str,
     return user, access_token, refresh_token
 
 
+# Reloading a page while its refresh is in flight (or two tabs refreshing at once) sends
+# the same token twice: the server swaps it, but the browser never stored the new one.
+REFRESH_REUSE_GRACE = timedelta(seconds=60)
+
+
 async def refresh(db: AsyncSession, refresh_token: str) -> tuple[str, str]:
     token_hash = hash_refresh_token(refresh_token)
-    row = await db.scalar(
-        select(RefreshToken).where(
-            RefreshToken.token_hash == token_hash, RefreshToken.revoked.is_(False)
-        )
-    )
-    if row is None or row.expires_at < datetime.now(timezone.utc):
+    row = await db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    now = datetime.now(timezone.utc)
+    if row is None or row.expires_at < now:
         raise InvalidRefreshTokenError()
-
-    row.revoked = True
+    if row.revoked:
+        # Only a token that was just rotated gets the grace window; one revoked by
+        # logout, or rotated long ago (a replayed, possibly stolen token), never does.
+        if row.rotated_at is None or now - row.rotated_at > REFRESH_REUSE_GRACE:
+            raise InvalidRefreshTokenError()
+    else:
+        row.revoked = True
+        row.rotated_at = now
     user = await db.get(User, row.user_id)
     access_token, new_refresh_token = await _issue_tokens(db, user)
     return access_token, new_refresh_token
