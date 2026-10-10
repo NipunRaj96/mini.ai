@@ -33,9 +33,11 @@ async def create_conversation(db: AsyncSession, user_id: uuid.UUID) -> Conversat
 
 
 async def list_conversations(db: AsyncSession, user_id: uuid.UUID) -> list[Conversation]:
+    # A conversation nobody has written in yet isn't worth listing.
+    has_messages = select(Message.id).where(Message.conversation_id == Conversation.id).exists()
     result = await db.scalars(
         select(Conversation)
-        .where(Conversation.user_id == user_id)
+        .where(Conversation.user_id == user_id, has_messages)
         .order_by(Conversation.updated_at.desc())
     )
     return list(result.all())

@@ -252,6 +252,7 @@ export function Sidebar({
                 <DropdownMenuContent align="start" side="right">
                   <DropdownMenuLabel className="truncate normal-case">{user.email}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => navigate('/overview')}>Overview</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => navigate('/settings')}>Settings</DropdownMenuItem>
                   <DropdownMenuItem onSelect={onLogout}>Log out</DropdownMenuItem>
                 </DropdownMenuContent>
@@ -463,6 +464,7 @@ export function Sidebar({
                 <DropdownMenuContent align="start" side="top">
                   <DropdownMenuLabel className="truncate normal-case">{user.email}</DropdownMenuLabel>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => navigate('/overview')}>Overview</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => navigate('/settings')}>Settings</DropdownMenuItem>
                   <DropdownMenuItem onSelect={onLogout}>Log out</DropdownMenuItem>
                 </DropdownMenuContent>

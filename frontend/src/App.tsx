@@ -10,6 +10,7 @@ import { RequireAuth, RequireGuest } from './routes/AuthGuard'
 const Home = lazy(() => import('./pages/Home').then((m) => ({ default: m.Home })))
 const AgentConsole = lazy(() => import('./pages/AgentConsole').then((m) => ({ default: m.AgentConsole })))
 const Routines = lazy(() => import('./pages/Routines').then((m) => ({ default: m.Routines })))
+const Overview = lazy(() => import('./pages/Overview').then((m) => ({ default: m.Overview })))
 const Inbox = lazy(() => import('./pages/Inbox').then((m) => ({ default: m.Inbox })))
 const Activity = lazy(() => import('./pages/Activity').then((m) => ({ default: m.Activity })))
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
@@ -81,6 +82,14 @@ function App() {
             element={
               <RequireAuth>
                 <Activity />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/overview"
+            element={
+              <RequireAuth>
+                <Overview />
               </RequireAuth>
             }
           />

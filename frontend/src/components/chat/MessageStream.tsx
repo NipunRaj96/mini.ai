@@ -41,7 +41,6 @@ interface MessageStreamProps {
   /** Offered next to a failed target's error. */
   onChangeModel?: () => void
   isEmpty: boolean
-  onStartFirst: () => void
   /** No active provider key yet: the empty state becomes setup steps. */
   noKeys?: boolean
   /** Who will answer, e.g. "Ask anything — gpt-4o-mini will answer." */
@@ -143,7 +142,6 @@ export function MessageStream({
   onBranch,
   onChangeModel,
   isEmpty,
-  onStartFirst,
   noKeys = false,
   emptyHint = 'Pick a model at the top right and ask anything.',
 }: MessageStreamProps) {
@@ -173,13 +171,6 @@ export function MessageStream({
           <div className="flex flex-1 flex-col items-center justify-center gap-[var(--space-sm)] text-center">
             <p className="font-display text-lg font-medium text-on-surface">What can I help with?</p>
             <p className="font-body text-sm text-on-surface-mid">{emptyHint}</p>
-            <button
-              type="button"
-              onClick={onStartFirst}
-              className="mt-[var(--space-sm)] rounded-sm border border-rail-border px-4 py-2 font-display text-sm font-medium text-on-surface-mid transition-colors duration-150 hover:bg-surface hover:text-on-surface"
-            >
-              New conversation
-            </button>
           </div>
         )}
 

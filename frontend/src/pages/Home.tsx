@@ -222,10 +222,10 @@ export function Home() {
     return () => timers.forEach(clearTimeout)
   }, [titleWatch, activeId])
 
-  async function handleNewConversation() {
-    const conv = await createConversation()
-    setConversations((prev) => [conv, ...prev])
-    navigate(`/c/${conv.id}`)
+  // A new conversation is just a blank screen: nothing is saved until the first
+  // message is sent, so abandoned ones never pile up in the list.
+  function handleNewConversation() {
+    navigate('/')
   }
 
   async function handleDeleteConversation(id: string) {
@@ -424,7 +424,7 @@ export function Home() {
       }}
       onNew={() => {
         setMobileNavOpen(false)
-        void handleNewConversation()
+        handleNewConversation()
       }}
       onDelete={(id) => void handleDeleteConversation(id)}
       onLogout={() => void logout()}
@@ -497,7 +497,6 @@ export function Home() {
           onBranch={(id) => void handleBranch(id)}
           onChangeModel={() => setPickerOpen(true)}
           isEmpty={(!activeId || noActiveKeys) && visibleMessages.length === 0 && visibleStreamBlocks.length === 0}
-          onStartFirst={() => void handleNewConversation()}
           noKeys={noActiveKeys}
           emptyHint={emptyHint}
         />

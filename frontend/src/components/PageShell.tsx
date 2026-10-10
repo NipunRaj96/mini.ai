@@ -2,6 +2,17 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button } from './ui/Button'
 
+/** History back restores the exact chat the user came from; '/' when there's
+ * no in-app entry to return to (direct link or refresh). */
+export function useBackToChat() {
+  const navigate = useNavigate()
+  return () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx
+    if (typeof idx === 'number' && idx > 0) navigate(-1)
+    else navigate('/')
+  }
+}
+
 /** Full-page view with a "Back to chat" header, same look as the Agent Console. */
 export function PageShell({
   title,
@@ -14,15 +25,7 @@ export function PageShell({
   actions?: ReactNode
   children: ReactNode
 }) {
-  const navigate = useNavigate()
-
-  // History back restores the exact chat the user came from; '/' when there's
-  // no in-app entry to return to (direct link or refresh).
-  function backToChat() {
-    const idx = (window.history.state as { idx?: number } | null)?.idx
-    if (typeof idx === 'number' && idx > 0) navigate(-1)
-    else navigate('/')
-  }
+  const backToChat = useBackToChat()
 
   return (
     <div className="min-h-screen bg-canvas">
