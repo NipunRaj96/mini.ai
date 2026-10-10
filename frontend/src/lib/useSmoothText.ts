@@ -56,12 +56,15 @@ export function useSmoothText(
       last = now
       const target = textRef.current.length
       const backlog = target - shownRef.current
-      if (backlog <= 0) return
-      const step = Math.max(1, Math.round(revealSpeed(backlog, arrival.current.cps) * dt))
-      shownRef.current = Math.min(target, shownRef.current + step)
-      setShown(shownRef.current)
-      progressRef.current?.(shownRef.current)
-      if (shownRef.current < target) frame = requestAnimationFrame(tick)
+      if (backlog > 0) {
+        const step = Math.max(1, Math.round(revealSpeed(backlog, arrival.current.cps) * dt))
+        shownRef.current = Math.min(target, shownRef.current + step)
+        setShown(shownRef.current)
+        progressRef.current?.(shownRef.current)
+      }
+      // Keep going until a render confirms it caught up (the cleanup stops it): text that
+      // lands in the same frame the reveal catches up would otherwise never be typed.
+      frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
