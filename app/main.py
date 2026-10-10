@@ -90,6 +90,7 @@ app.include_router(skills_router)
 app.include_router(routines_router)
 
 
-@app.get("/health")
+# HEAD too: uptime monitors probe with HEAD by default.
+@app.api_route("/health", methods=["GET", "HEAD"])
 async def health() -> dict[str, str]:
     return {"status": "ok"}
