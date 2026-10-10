@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
 import { Link, useNavigate } from 'react-router-dom'
-import { useBackToChat } from '../components/PageShell'
+import { FROM_OVERVIEW, useBack } from '../components/PageShell'
 import { Button } from '../components/ui/Button'
 import {
   AgentSheet,
@@ -165,7 +165,7 @@ function Panel({ children, demo, caption }: { children: ReactNode; demo: ReactNo
 
 export function Overview() {
   const navigate = useNavigate()
-  const backToChat = useBackToChat()
+  const back = useBack()
   const active = useActiveSection(SECTION_IDS)
 
   return (
@@ -173,8 +173,8 @@ export function Overview() {
       <header className="sticky top-0 z-10 border-b border-rail-border bg-canvas/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-[var(--gutter)] py-3">
           <p className="m-0 font-display text-sm font-medium text-on-surface">mini.ai overview</p>
-          <Button variant="secondary" onClick={backToChat}>
-            Back to chat
+          <Button variant="secondary" onClick={back.go}>
+            {back.label}
           </Button>
         </div>
       </header>
@@ -538,7 +538,7 @@ export function Overview() {
             </Prose>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
               <Button onClick={() => navigate('/')}>Start a conversation</Button>
-              <Link to="/agents" className={clsx(linkClasses, 'font-body text-sm text-on-surface-mid')}>
+              <Link to="/agents" state={FROM_OVERVIEW} className={clsx(linkClasses, 'font-body text-sm text-on-surface-mid')}>
                 Open the Agent Console
               </Link>
             </div>

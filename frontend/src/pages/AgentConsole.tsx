@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { FileText, Globe, Plug, Telescope, Users, type LucideIcon } from 'lucide-react'
+import { useBack } from '../components/PageShell'
 import { Button } from '../components/ui/Button'
 import { Pill } from '../components/ui/Pill'
 import { Select } from '../components/ui/Select'
@@ -296,18 +297,7 @@ export function AgentConsole() {
   const availableMcpServers = mcpServers.filter((s) => s.is_active && !form.mcpServerIds.includes(s.id))
   const selectedMcpServers = mcpServers.filter((s) => form.mcpServerIds.includes(s.id))
 
-  // Prefer browser-history back (restores whatever chat URL -- /c/<id> or /
-  // -- was open before the user clicked in) over a hardcoded '/', which
-  // would drop the conversation they'd been on. Falls back to '/' when
-  // there's no prior in-app entry to go back to, e.g. a direct link/refresh.
-  function handleBackToChat() {
-    const idx = (window.history.state as { idx?: number } | null)?.idx
-    if (typeof idx === 'number' && idx > 0) {
-      navigate(-1)
-    } else {
-      navigate('/')
-    }
-  }
+  const back = useBack()
 
   return (
     <div className="relative h-screen bg-canvas">
@@ -315,8 +305,8 @@ export function AgentConsole() {
         <div className="mb-[var(--space-lg)] flex items-center justify-between">
           <h1 className="font-display text-xl font-medium text-on-surface">Agent Console</h1>
           <div className="flex items-center gap-3">
-            <Button variant="secondary" onClick={handleBackToChat}>
-              Back to chat
+            <Button variant="secondary" onClick={back.go}>
+              {back.label}
             </Button>
             <Button variant="primary" onClick={openNew}>
               + New Agent

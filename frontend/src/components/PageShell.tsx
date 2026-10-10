@@ -1,15 +1,22 @@
 import type { ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Button } from './ui/Button'
 
-/** History back restores the exact chat the user came from; '/' when there's
- * no in-app entry to return to (direct link or refresh). */
-export function useBackToChat() {
+/** Pass as `state` on a link that opens a page from the Overview, so that page's
+ * back button says (and does) the right thing. */
+export const FROM_OVERVIEW = { from: 'overview' } as const
+
+/** Back button for full-page views. History back restores exactly where the
+ * user came from (a chat URL, or the Overview); '/' when there's no in-app
+ * entry to return to (direct link or refresh). The label names that place. */
+export function useBack() {
   const navigate = useNavigate()
-  return () => {
-    const idx = (window.history.state as { idx?: number } | null)?.idx
-    if (typeof idx === 'number' && idx > 0) navigate(-1)
-    else navigate('/')
+  const { state } = useLocation() as { state: { from?: string } | null }
+  const hasHistory = (window.history.state as { idx?: number } | null)?.idx
+  const fromOverview = state?.from === 'overview' && typeof hasHistory === 'number' && hasHistory > 0
+  return {
+    label: fromOverview ? 'Back to overview' : 'Back to chat',
+    go: () => (typeof hasHistory === 'number' && hasHistory > 0 ? navigate(-1) : navigate('/')),
   }
 }
 
@@ -25,7 +32,7 @@ export function PageShell({
   actions?: ReactNode
   children: ReactNode
 }) {
-  const backToChat = useBackToChat()
+  const back = useBack()
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -36,8 +43,8 @@ export function PageShell({
             {intro && <p className="mt-1 font-body text-sm text-on-surface-mid">{intro}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="secondary" onClick={backToChat}>
-              Back to chat
+            <Button variant="secondary" onClick={back.go}>
+              {back.label}
             </Button>
             {actions}
           </div>

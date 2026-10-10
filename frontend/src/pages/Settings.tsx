@@ -1,7 +1,8 @@
 import { useEffect, useState, type ChangeEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import clsx from 'clsx'
 import { Check } from 'lucide-react'
+import { useBack } from '../components/PageShell'
 import { McpServersSection } from '../components/settings/McpServersSection'
 import { SkillsSection } from '../components/settings/SkillsSection'
 import {
@@ -741,15 +742,15 @@ function MemorySection() {
 }
 
 export function Settings() {
-  const navigate = useNavigate()
+  const back = useBack()
 
   return (
     <div className="h-screen overflow-y-auto bg-canvas">
       <div className="mx-auto max-w-4xl px-[var(--space-lg)] py-[var(--space-xl)]">
         <div className="mb-[var(--space-lg)] flex items-center justify-between">
           <h1 className="font-display text-xl font-medium text-on-surface">Settings</h1>
-          <Button variant="secondary" onClick={() => navigate('/')}>
-            Back to chat
+          <Button variant="secondary" onClick={back.go}>
+            {back.label}
           </Button>
         </div>
 
