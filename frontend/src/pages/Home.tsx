@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Menu } from 'lucide-react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Sidebar } from '../components/chat/Sidebar'
@@ -25,6 +25,7 @@ import {
   type ApiKey,
   type ChatMessage,
   type Conversation,
+  type DeltaData,
   type Provider,
   type ResearchStepData,
   type Target,
@@ -96,6 +97,19 @@ function initialStreamBlocks(targets: ComposerTarget[]): StreamBlock[] {
   return blocks
 }
 
+/** One streamed delta applied to the live blocks. */
+function applyDelta(blocks: StreamBlock[], delta: DeltaData): StreamBlock[] {
+  const key = targetKey(delta.provider, delta.model, delta.label)
+  return blocks.some((b) => b.key === key)
+    ? blocks.map((b) => (b.key === key ? { ...b, text: b.text + delta.text } : b))
+    : // e.g. the judge's verdict, which has no block of its own until it arrives
+      [...blocks, { key, provider: delta.provider, model: delta.model, label: delta.label ?? undefined, text: delta.text }]
+}
+
+// Last conversation list seen this session: coming back to the chat shows it at once
+// while a fresh copy loads, instead of flashing "No conversations yet".
+let lastConversations: Conversation[] = []
+
 export function Home() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -108,7 +122,7 @@ export function Home() {
   activeIdRef.current = activeId
 
   const [keys, setKeys] = useState<ApiKey[] | null>(null)
-  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversations, setConversations] = useState<Conversation[]>(lastConversations)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   // The user's own message for the turn in flight, kept apart from `messages`
   // so the conversation refetch that follows a first-message navigate can't wipe it.
@@ -147,6 +161,22 @@ export function Home() {
   const [mcpAvailable, setMcpAvailable] = useState(false)
 
   useEffect(() => {
+    lastConversations = conversations
+  }, [conversations])
+
+  // Deltas arrive many times a second; applying them once per frame keeps typing and
+  // scrolling smooth while several models stream at once.
+  const pendingDeltas = useRef<DeltaData[]>([])
+  const deltaFrame = useRef<number | null>(null)
+  const flushDeltas = useCallback(() => {
+    if (deltaFrame.current !== null) cancelAnimationFrame(deltaFrame.current)
+    deltaFrame.current = null
+    const batch = pendingDeltas.current
+    pendingDeltas.current = []
+    if (batch.length > 0) setStreamBlocks((prev) => batch.reduce(applyDelta, prev))
+  }, [])
+
+  useEffect(() => {
     listKeys()
       .then(setKeys)
       .catch(() => setKeys([]))
@@ -172,11 +202,16 @@ export function Home() {
       setMessages([])
       return
     }
+    // Switching chats quickly must not let a slower, earlier response win.
+    let stale = false
     listMessages(activeId)
-      .then(setMessages)
-      .catch(() => setMessages([]))
+      .then((msgs) => !stale && setMessages(msgs))
+      .catch(() => !stale && setMessages([]))
     // Opening a conversation marks it read server-side; mirror that locally.
     setConversations((prev) => prev.map((c) => (c.id === activeId && c.has_unread ? { ...c, has_unread: false } : c)))
+    return () => {
+      stale = true
+    }
   }, [activeId])
 
   useEffect(() => {
@@ -222,16 +257,10 @@ export function Home() {
     return () => timers.forEach(clearTimeout)
   }, [titleWatch, activeId])
 
-  // A new conversation is just a blank screen: nothing is saved until the first
-  // message is sent, so abandoned ones never pile up in the list.
-  function handleNewConversation() {
-    navigate('/')
-  }
-
   async function handleDeleteConversation(id: string) {
     await deleteConversation(id)
     setConversations((prev) => prev.filter((c) => c.id !== id))
-    if (activeId === id) navigate('/')
+    if (activeIdRef.current === id) navigate('/')
   }
 
   function addTarget(target: ComposerTarget) {
@@ -353,15 +382,11 @@ export function Home() {
           useAgents: opts.useAgents,
         },
         (delta) => {
-          const key = targetKey(delta.provider, delta.model, delta.label)
-          setStreamBlocks((prev) =>
-            prev.some((b) => b.key === key)
-              ? prev.map((b) => (b.key === key ? { ...b, text: b.text + delta.text } : b))
-              : // e.g. the judge's verdict, which has no block of its own until it arrives
-                [...prev, { key, provider: delta.provider, model: delta.model, label: delta.label ?? undefined, text: delta.text }],
-          )
+          pendingDeltas.current.push(delta)
+          if (deltaFrame.current === null) deltaFrame.current = requestAnimationFrame(flushDeltas)
         },
         async () => {
+          flushDeltas()
           const [msgs, convs] = await Promise.all([listMessages(convId!), listConversations()])
           setMessages(msgs)
           setPendingUserMessage(null)
@@ -374,6 +399,7 @@ export function Home() {
         (result) =>
           setToolCalls((prev) => prev.map((c) => (c.call_id === result.call_id ? { ...c, status: result.status } : c))),
         (failure) => {
+          flushDeltas()
           const key = targetKey(failure.provider, failure.model, failure.label)
           setStreamBlocks((prev) => prev.map((b) => (b.key === key ? { ...b, error: failure.message } : b)))
         },
@@ -381,6 +407,10 @@ export function Home() {
     } catch (err) {
       console.error('Send failed', err)
     } finally {
+      // Drop anything still queued for the next frame: the blocks are cleared below.
+      if (deltaFrame.current !== null) cancelAnimationFrame(deltaFrame.current)
+      deltaFrame.current = null
+      pendingDeltas.current = []
       setStreaming(false)
       setStreamingConvId(null)
       setPendingUserMessage(null)
@@ -408,21 +438,40 @@ export function Home() {
 
   const emptyScreen = (!activeId || noActiveKeys) && visibleMessages.length === 0 && visibleStreamBlocks.length === 0
 
+  // Stable callbacks: the memoized Sidebar then skips the re-render on every streamed delta.
+  const handleBranchRef = useRef(handleBranch)
+  handleBranchRef.current = handleBranch
+  const onBranch = useCallback((id: string) => void handleBranchRef.current(id), [])
+  const openPicker = useCallback(() => setPickerOpen(true), [])
+  const selectConversation = useCallback(
+    (id: string) => {
+      setMobileNavOpen(false)
+      navigate(`/c/${id}`)
+    },
+    [navigate],
+  )
+  // A new conversation is just a blank screen: nothing is saved until the first
+  // message is sent, so abandoned ones never pile up in the list.
+  const startNewConversation = useCallback(() => {
+    setMobileNavOpen(false)
+    navigate('/')
+  }, [navigate])
+  const deleteRef = useRef(handleDeleteConversation)
+  deleteRef.current = handleDeleteConversation
+  const onDeleteConversation = useCallback((id: string) => void deleteRef.current(id), [])
+  const onLogout = useCallback(() => void logout(), [logout])
+  const toggleSidebar = useCallback(() => setSidebarOpen((v) => !v), [])
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), [])
+
   const sidebar = (collapsed: boolean, onToggleCollapse: () => void) => (
     <Sidebar
       conversations={conversations}
       activeId={activeId}
       user={user}
-      onSelect={(id) => {
-        setMobileNavOpen(false)
-        navigate(`/c/${id}`)
-      }}
-      onNew={() => {
-        setMobileNavOpen(false)
-        handleNewConversation()
-      }}
-      onDelete={(id) => void handleDeleteConversation(id)}
-      onLogout={() => void logout()}
+      onSelect={selectConversation}
+      onNew={startNewConversation}
+      onDelete={onDeleteConversation}
+      onLogout={onLogout}
       selectedDocIds={selectedDocIds}
       onSelectedDocsChange={setSelectedDocIds}
       collapsed={collapsed}
@@ -442,7 +491,7 @@ export function Home() {
             aria-label="Menu"
             className="fixed inset-0 z-40 flex"
           >
-            {sidebar(false, () => setMobileNavOpen(false))}
+            {sidebar(false, closeMobileNav)}
             <button
               type="button"
               aria-label="Close menu"
@@ -452,7 +501,7 @@ export function Home() {
           </div>
         )
       ) : (
-        sidebar(!sidebarOpen, () => setSidebarOpen((v) => !v))
+        sidebar(!sidebarOpen, toggleSidebar)
       )}
       <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         {(isMobile || !noActiveKeys) && (
@@ -479,6 +528,7 @@ export function Home() {
                 open={pickerOpen}
                 onOpenChange={handlePickerOpenChange}
                 prefillAgentId={prefillAgentId}
+                agents={deployedAgents}
               />
             )}
           </div>
@@ -489,8 +539,8 @@ export function Home() {
           researchSteps={visibleResearchSteps}
           toolCalls={visibleToolCalls}
           serverNames={serverNames}
-          onBranch={(id) => void handleBranch(id)}
-          onChangeModel={() => setPickerOpen(true)}
+          onBranch={onBranch}
+          onChangeModel={openPicker}
           isEmpty={emptyScreen}
           noKeys={noActiveKeys}
         />

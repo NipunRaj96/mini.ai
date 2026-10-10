@@ -104,6 +104,25 @@ async def list_active_key_rows_for_provider(
     return list(result.all())
 
 
+async def active_key_rows_by_provider(
+    db: AsyncSession, user_id: uuid.UUID, providers: set[Provider]
+) -> dict[Provider, list[ProviderKey]]:
+    """Every active key for each of `providers`, newest first, in one query."""
+    result = await db.scalars(
+        select(ProviderKey)
+        .where(
+            ProviderKey.user_id == user_id,
+            ProviderKey.provider.in_(providers),
+            ProviderKey.is_active.is_(True),
+        )
+        .order_by(ProviderKey.created_at.desc())
+    )
+    by_provider: dict[Provider, list[ProviderKey]] = {}
+    for row in result:
+        by_provider.setdefault(row.provider, []).append(row)
+    return by_provider
+
+
 async def get_active_key_for_provider(
     db: AsyncSession, user_id: uuid.UUID, provider: Provider
 ) -> str | None:

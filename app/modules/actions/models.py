@@ -23,7 +23,7 @@ class PendingAction(Base):
         UUID(as_uuid=True), ForeignKey("routines.id", ondelete="SET NULL"), nullable=True
     )
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     server_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE")

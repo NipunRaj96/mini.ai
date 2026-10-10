@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { memo, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import clsx from 'clsx'
 import { Activity, Bot, CalendarClock, Inbox, PanelLeftClose, PanelLeftOpen, Plus, SquarePen } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -91,7 +91,7 @@ function DocRow({ name, percent, error, onDismiss }: { name: string; percent?: n
 const SECTION_LABEL = 'font-display text-[11px] font-semibold uppercase tracking-[0.06em] text-on-surface-low'
 
 /** "Chocolate Bar" — fixed 300px conversation rail. */
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   conversations,
   activeId,
   user,
@@ -112,7 +112,9 @@ export function Sidebar({
 
   // Approvals pile up while the user is away, so recheck on focus and every minute.
   useEffect(() => {
+    // A hidden tab doesn't need the badge; focus refreshes it when the user is back.
     const load = () =>
+      !document.hidden &&
       listActions('pending')
         .then((pending) => setPendingCount(pending.length))
         .catch(() => {})
@@ -457,4 +459,4 @@ export function Sidebar({
       )}
     </aside>
   )
-}
+})

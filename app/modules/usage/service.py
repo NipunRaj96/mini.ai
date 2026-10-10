@@ -1,7 +1,7 @@
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.chat.models import Message
@@ -56,23 +56,34 @@ async def record_usage(
 
 
 async def get_usage_summary(db: AsyncSession, user_id: uuid.UUID) -> dict:
-    rows = (await db.scalars(select(UsageEvent).where(UsageEvent.user_id == user_id))).all()
-
-    by_provider: dict[str, dict] = {}
-    for row in rows:
-        bucket = by_provider.setdefault(
-            row.provider.value,
-            {"provider": row.provider.value, "input_tokens": 0, "output_tokens": 0, "estimated_cost_usd": Decimal(0)},
+    # Summed in the database: one row per provider instead of every event ever recorded.
+    rows = (
+        await db.execute(
+            select(
+                UsageEvent.provider,
+                func.coalesce(func.sum(UsageEvent.input_tokens), 0),
+                func.coalesce(func.sum(UsageEvent.output_tokens), 0),
+                func.coalesce(func.sum(UsageEvent.cost_estimate_usd), 0),
+            )
+            .where(UsageEvent.user_id == user_id)
+            .group_by(UsageEvent.provider)
+            .order_by(func.min(UsageEvent.created_at))
         )
-        bucket["input_tokens"] += row.input_tokens
-        bucket["output_tokens"] += row.output_tokens
-        bucket["estimated_cost_usd"] += row.cost_estimate_usd or Decimal(0)
-
+    ).all()
+    by_provider = [
+        {
+            "provider": provider.value,
+            "input_tokens": int(input_tokens),
+            "output_tokens": int(output_tokens),
+            "estimated_cost_usd": Decimal(cost),
+        }
+        for provider, input_tokens, output_tokens, cost in rows
+    ]
     return {
-        "total_input_tokens": sum(r.input_tokens for r in rows),
-        "total_output_tokens": sum(r.output_tokens for r in rows),
-        "estimated_cost_usd": sum((r.cost_estimate_usd or Decimal(0)) for r in rows),
-        "by_provider": list(by_provider.values()),
+        "total_input_tokens": sum(b["input_tokens"] for b in by_provider),
+        "total_output_tokens": sum(b["output_tokens"] for b in by_provider),
+        "estimated_cost_usd": sum((b["estimated_cost_usd"] for b in by_provider), Decimal(0)),
+        "by_provider": by_provider,
     }
 
 

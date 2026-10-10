@@ -1,7 +1,7 @@
 import uuid
 from typing import Literal
 
-from arq.connections import create_pool
+from app.core.queue import enqueue
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,13 +19,7 @@ ActionStatus = Literal["pending", "running", "done", "failed", "denied", "expire
 
 
 async def _enqueue_action(action_id: uuid.UUID) -> None:
-    from app.worker import WorkerSettings  # the worker module imports every model
-
-    pool = await create_pool(WorkerSettings.redis_settings)
-    try:
-        await pool.enqueue_job("run_action_job", str(action_id))
-    finally:
-        await pool.aclose()
+    await enqueue("run_action_job", str(action_id))
 
 
 @router.get("", response_model=list[PendingActionResponse])

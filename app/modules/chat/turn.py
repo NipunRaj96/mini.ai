@@ -39,12 +39,12 @@ from app.modules.keys.models import Provider, ProviderKey
 from app.modules.keys.service import (
     get_active_key_for_provider,
     get_active_key_row_for_provider,
-    list_active_key_rows_for_provider,
+    active_key_rows_by_provider,
 )
 from app.modules.mcp_servers.client import McpError, call_tool
 from app.modules.mcp_servers.net import UnsafeUrlError
 from app.modules.mcp_servers.models import McpServer
-from app.modules.mcp_servers.service import get_tools_cached
+from app.modules.mcp_servers.service import tools_for_turn
 from app.modules.memory.models import MemorySource
 from app.modules.memory.service import add_memory, get_memory_context_block
 from app.modules.providers.base import ToolDef
@@ -174,8 +174,9 @@ async def build_targets(
     leaves a user message with zero replies."""
     key_rows = []
     all_rows = []
+    keys = await active_key_rows_by_provider(db, user_id, {spec.provider for spec in specs})
     for spec in specs:
-        rows = await list_active_key_rows_for_provider(db, user_id, spec.provider)
+        rows = keys.get(spec.provider, [])
         if not rows:
             raise TurnError(f"No active key for provider {spec.provider.value}")
         key_rows.append(rows[0])  # usage is billed to the first key, even when a spare serves
@@ -285,11 +286,10 @@ async def mcp_tools(db: AsyncSession, user_id: uuid.UUID, server_ids: list[str] 
         servers = [s for s in servers if str(s.id) in wanted]
 
     toolset = McpToolset([], {}, set(), {})
+    tool_lists = await tools_for_turn(db, servers)
     for server in servers:
-        try:
-            tools = await get_tools_cached(db, server)
-        except Exception as exc:
-            logger.warning("skipping MCP server %s: %s", server.id, type(exc).__name__)
+        tools = tool_lists.get(server.id)
+        if tools is None:
             continue
         overrides = server.tool_overrides or {}
         for tool in tools:

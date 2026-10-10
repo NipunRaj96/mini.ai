@@ -59,26 +59,31 @@ export function DitherGradient({
 
     const smoothstep = (t: number) => t * t * (3 - 2 * t)
 
-    const animate = () => {
+    const from = hexToRgb(colorFrom)
+    const mid = hexToRgb(colorMid)
+    const to = hexToRgb(colorTo)
+    const rad = (angle * Math.PI) / 180
+    const cosA = Math.cos(rad)
+    const sinA = Math.sin(rad)
+    // The drift is slow and the texture faint, so ~15 redraws a second look the same as
+    // 60 while leaving the main thread free for typing. Reduced motion: draw once.
+    const FRAME_MS = 66
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
+    let lastDraw = -Infinity
+    let start: number | null = null
+
+    const draw = () => {
       const { width, height } = canvas
+      if (width === 0 || height === 0) return
       const imageData = ctx.createImageData(width, height)
       const data = imageData.data
-
-      const from = hexToRgb(colorFrom)
-      const mid = hexToRgb(colorMid)
-      const to = hexToRgb(colorTo)
-      const rad = (angle * Math.PI) / 180
+      const drift = Math.sin(time * speed * 0.0008) * 0.1
 
       for (let y = 0; y < height; y++) {
+        const yPart = (y / height) * sinA
+        const row = bayerMatrix[y % 4]!
         for (let x = 0; x < width; x++) {
-          const normalizedX = x / width
-          const normalizedY = y / height
-          
-          const gradientPos = 
-            (normalizedX * Math.cos(rad) + normalizedY * Math.sin(rad)) * 0.8 + 
-            0.1 + 
-            Math.sin(time * speed * 0.0008) * 0.1
-
+          const gradientPos = ((x / width) * cosA + yPart) * 0.8 + 0.1 + drift
           const clampedPos = Math.max(0, Math.min(1, gradientPos))
 
           let r: number, g: number, b: number
@@ -94,7 +99,7 @@ export function DitherGradient({
             b = mid.b + (to.b - mid.b) * t
           }
 
-          const threshold = (bayerMatrix[y % 4]![x % 4]! / 16 - 0.5) * intensity * 180
+          const threshold = (row[x % 4]! / 16 - 0.5) * intensity * 180
           const noise = (Math.random() - 0.5) * intensity * 60
 
           const idx = (y * width + x) * 4
@@ -106,11 +111,21 @@ export function DitherGradient({
       }
 
       ctx.putImageData(imageData, 0, 0)
-      time += 16
+    }
+
+    const animate = (now: number) => {
+      start ??= now
+      // Same speed as before (time advanced 16 per 60 Hz frame), now tied to the clock.
+      time = ((now - start) / 1000) * 60 * 16
+      if (now - lastDraw >= FRAME_MS) {
+        lastDraw = now
+        draw()
+      }
       animationRef.current = requestAnimationFrame(animate)
     }
 
-    animate()
+    if (still) draw()
+    else animationRef.current = requestAnimationFrame(animate)
 
     return () => {
       window.removeEventListener("resize", resize)

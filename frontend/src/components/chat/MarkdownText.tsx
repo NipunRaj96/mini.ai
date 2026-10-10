@@ -2,8 +2,8 @@ import clsx from 'clsx'
 import { Check, Copy, FileText, Link as LinkIcon } from 'lucide-react'
 import type { Element } from 'hast'
 import type { Parent, Root, Text } from 'mdast'
-import type { ComponentProps } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { memo, type ComponentProps } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { visit } from 'unist-util-visit'
 import { useCopy } from './useCopy'
@@ -178,30 +178,35 @@ const MARKDOWN_CLASSNAME = clsx(
   '[&_td]:border [&_td]:border-rail-border [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_tbody_tr:nth-child(even)]:bg-canvas/40',
 )
 
+// Module-level so every render hands ReactMarkdown the same plugin list and the same
+// component types: a fresh object per render would make React remount every link,
+// table and citation (losing a table's sideways scroll, focus and text selection).
+const REMARK_PLUGINS = [remarkGfm, remarkCitations]
+const COMPONENTS: Components = {
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  pre: CodeBlock,
+  table: ({ node: _node, ...props }) => (
+    <div className="my-[0.75em] overflow-x-auto">
+      <table {...props} />
+    </div>
+  ),
+  span: ({ node: _node, ...props }) => {
+    const citationValue = (props as Record<string, unknown>)['data-citation-value']
+    if (typeof citationValue === 'string') return <CitationPill value={citationValue} />
+    return <span {...props} />
+  },
+}
+
 /** `streaming` marks the block currently receiving deltas -- shows a blinking
  * cursor right after the text, gone the instant the block finishes (it's
  * removed from the DOM the moment `streaming` turns false, since the caller
- * stops rendering this component for that block at all). */
-export function MarkdownText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+ * stops rendering this component for that block at all).
+ * Memoized: finished answers keep the same text, so a new delta elsewhere in the
+ * chat doesn't re-parse them. */
+export const MarkdownText = memo(function MarkdownText({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div className={MARKDOWN_CLASSNAME}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkCitations]}
-        components={{
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-          pre: CodeBlock,
-          table: ({ node: _node, ...props }) => (
-            <div className="my-[0.75em] overflow-x-auto">
-              <table {...props} />
-            </div>
-          ),
-          span: ({ node: _node, ...props }) => {
-            const citationValue = (props as Record<string, unknown>)['data-citation-value']
-            if (typeof citationValue === 'string') return <CitationPill value={citationValue} />
-            return <span {...props} />
-          },
-        }}
-      >
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS}>
         {cleanCitations(text)}
       </ReactMarkdown>
       {streaming && (
@@ -213,4 +218,4 @@ export function MarkdownText({ text, streaming = false }: { text: string; stream
       )}
     </div>
   )
-}
+})

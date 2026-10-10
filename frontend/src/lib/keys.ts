@@ -6,15 +6,23 @@
  */
 import { apiFetch } from './api'
 import { listKeys, type ApiKey, type Provider } from './chat'
+import { clearModelCache } from './providers'
 
 export { listKeys }
 export type { ApiKey, Provider }
 
+// Any key change can change which models are available.
+function afterKeyChange<T>(result: Promise<T>): Promise<T> {
+  return result.finally(clearModelCache)
+}
+
 export function addKey(provider: Provider, label: string, apiKey: string): Promise<ApiKey> {
-  return apiFetch<ApiKey>('/api/v1/keys', {
-    method: 'POST',
-    body: JSON.stringify({ provider, label, api_key: apiKey }),
-  })
+  return afterKeyChange(
+    apiFetch<ApiKey>('/api/v1/keys', {
+      method: 'POST',
+      body: JSON.stringify({ provider, label, api_key: apiKey }),
+    }),
+  )
 }
 
 export interface KeyCheck {
@@ -35,12 +43,14 @@ export function checkSavedKey(id: string): Promise<KeyCheck> {
 }
 
 export function setKeyActive(id: string, isActive: boolean): Promise<ApiKey> {
-  return apiFetch<ApiKey>(`/api/v1/keys/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ is_active: isActive }),
-  })
+  return afterKeyChange(
+    apiFetch<ApiKey>(`/api/v1/keys/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    }),
+  )
 }
 
 export function deleteKey(id: string): Promise<void> {
-  return apiFetch<void>(`/api/v1/keys/${id}`, { method: 'DELETE' })
+  return afterKeyChange(apiFetch<void>(`/api/v1/keys/${id}`, { method: 'DELETE' }))
 }

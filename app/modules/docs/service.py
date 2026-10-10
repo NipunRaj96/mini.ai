@@ -1,3 +1,4 @@
+import asyncio
 import io
 import uuid
 
@@ -109,7 +110,8 @@ async def ingest_document(
         document.status = DocumentStatus.PROCESSING
         await report(5)
 
-        segments = extract_text(content_type, raw_bytes)
+        # Parsing a big PDF is CPU work: off the event loop, so live chats keep streaming.
+        segments = await asyncio.to_thread(extract_text, content_type, raw_bytes)
         await report(15)
         count = await _chunk_embed_and_store(
             db, document_id, segments, embedder, lambda done, total: report(15 + 80 * done // total)
@@ -151,8 +153,14 @@ async def ingest_search_results(
     db.add_all(documents)
     await db.flush()
 
-    for document, result in zip(documents, results, strict=True):
-        await _chunk_embed_and_store(db, document.id, [(result.content, None)], embedder)
+    # Every result's chunks embedded in one model call, not one call per result.
+    pieces = [(document.id, piece) for document, result in zip(documents, results, strict=True) for piece in chunk_text(result.content)]
+    embeddings = await embedder.embed([piece for _, piece in pieces]) if pieces else []
+    counters: dict[uuid.UUID, int] = {}
+    for (document_id, content), embedding in zip(pieces, embeddings, strict=True):
+        index = counters.get(document_id, 0)
+        counters[document_id] = index + 1
+        db.add(Chunk(document_id=document_id, chunk_index=index, content=content, page_number=None, embedding=embedding))
 
     return documents
 

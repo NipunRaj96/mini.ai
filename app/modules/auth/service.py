@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -43,7 +44,8 @@ async def signup(db: AsyncSession, email: str, password: str) -> tuple[User, str
     if existing is not None:
         raise EmailAlreadyRegisteredError(email)
 
-    user = User(email=email, hashed_password=hash_password(password))
+    # Argon2 is deliberately slow CPU work; run it off the event loop.
+    user = User(email=email, hashed_password=await asyncio.to_thread(hash_password, password))
     db.add(user)
     await db.flush()
 
@@ -54,7 +56,7 @@ async def signup(db: AsyncSession, email: str, password: str) -> tuple[User, str
 async def login(db: AsyncSession, email: str, password: str) -> tuple[User, str, str]:
     user = await db.scalar(select(User).where(User.email == email))
     hash_to_check = user.hashed_password if user and user.hashed_password else _DUMMY_PASSWORD_HASH
-    password_ok = verify_password(password, hash_to_check)
+    password_ok = await asyncio.to_thread(verify_password, password, hash_to_check)
     if user is None or user.hashed_password is None or not password_ok:
         raise InvalidCredentialsError(email)
 

@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from arq.connections import create_pool
+from app.core.queue import enqueue
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,6 @@ from app.modules.routines.service import (
     get_routine_by_token,
     list_routines,
 )
-from app.worker import WorkerSettings
 
 router = APIRouter(prefix="/api/v1/routines", tags=["routines"])
 
@@ -40,19 +39,14 @@ _RESCHEDULING_FIELDS = {"schedule", "timezone", "enabled"}
 
 
 async def _enqueue_run(routine_id: uuid.UUID, payload: str | None = None) -> None:
-    # Same pool-per-request trade-off as docs uploads.
-    pool = await create_pool(WorkerSettings.redis_settings)
-    try:
-        # One run per routine per minute: repeated triggers (a leaked webhook URL,
-        # an impatient double click) coalesce instead of piling up worker jobs.
-        await pool.enqueue_job(
-            "run_routine_job",
-            str(routine_id),
-            payload,
-            _job_id=f"routine:{routine_id}:{int(time.time() // 60)}",
-        )
-    finally:
-        await pool.aclose()
+    # One run per routine per minute: repeated triggers (a leaked webhook URL,
+    # an impatient double click) coalesce instead of piling up worker jobs.
+    await enqueue(
+        "run_routine_job",
+        str(routine_id),
+        payload,
+        _job_id=f"routine:{routine_id}:{int(time.time() // 60)}",
+    )
 
 
 async def _owned(db: AsyncSession, user_id: uuid.UUID, routine_id: uuid.UUID) -> Routine:

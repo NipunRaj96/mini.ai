@@ -518,7 +518,14 @@ async def send_message(
     _send_multi_agent_message) never passes them.
     """
     await get_conversation(db, user_id, conversation_id)
-    history = await list_messages(db, user_id, conversation_id)
+    # Only the two columns the prompt needs, not whole rows with their tool traces.
+    history = (
+        await db.execute(
+            select(Message.role, Message.content)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at)
+        )
+    ).all()
 
     group_id = uuid.uuid4()
     db.add(

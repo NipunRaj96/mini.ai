@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { Search } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { PROVIDER_LABELS, type ChatMessage, type Provider, type ResearchStepData } from '../../lib/chat'
 import { ModelAnswerCard } from './ModelAnswerCard'
@@ -146,7 +146,10 @@ export function MessageStream({
   noKeys = false,
 }: MessageStreamProps) {
   const items = groupMessages(messages)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  // Follow new text only while the reader is at (or near) the bottom: someone who
+  // scrolled up to re-read an earlier answer isn't yanked back down by every token.
+  const stuckToBottom = useRef(true)
   // Live text growing in a streamBlock doesn't change `messages` or block
   // count, so the effect also needs a dependency that changes on every delta
   // -- otherwise the view stays scrolled to where it was when the block
@@ -155,12 +158,25 @@ export function MessageStream({
   // behind the composer until the user scrolled manually).
   const streamLengths = streamBlocks.map((b) => b.text.length).join(',')
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' })
+  // A new turn (the user's own message, or the server copy landing) always scrolls.
+  useLayoutEffect(() => {
+    stuckToBottom.current = true
+  }, [messages.length])
+
+  // Layout effect + scrollTop: lands before paint (no one-frame jump) and moves only
+  // this list, never the page around it.
+  useLayoutEffect(() => {
+    const el = scrollerRef.current
+    if (el && stuckToBottom.current) el.scrollTop = el.scrollHeight
   }, [messages.length, streamLengths, researchSteps.length, toolCalls.length])
 
+  function handleScroll() {
+    const el = scrollerRef.current
+    if (el) stuckToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  }
+
   return (
-    <div className="h-full flex-1 overflow-y-auto">
+    <div ref={scrollerRef} onScroll={handleScroll} className="h-full flex-1 overflow-y-auto">
       <div className="mx-auto flex min-h-full max-w-4xl flex-col justify-end gap-[var(--space-lg)] px-[var(--gutter)] pb-56 pt-[var(--space-xl)]">
         {isEmpty && noKeys && (
           <div className="flex flex-1 items-center justify-center">
@@ -228,7 +244,6 @@ export function MessageStream({
             ))}
           </div>
         )}
-        <div ref={bottomRef} />
       </div>
     </div>
   )

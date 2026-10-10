@@ -47,7 +47,7 @@ export function useDocuments() {
   const busy = docs.some(isBusy)
   useEffect(() => {
     if (!busy) return
-    const timer = window.setInterval(() => void refresh(), POLL_MS)
+    const timer = window.setInterval(() => !document.hidden && void refresh(), POLL_MS)
     return () => window.clearInterval(timer)
   }, [busy, refresh])
 

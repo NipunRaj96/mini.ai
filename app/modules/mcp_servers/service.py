@@ -1,3 +1,7 @@
+import asyncio
+import logging
+import math
+import time
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -118,3 +122,47 @@ async def get_tools_cached(db: AsyncSession, server: McpServer, max_age_s: int =
     if server.tools_cache is not None and server.tools_cached_at and server.tools_cached_at > fresh_after:
         return server.tools_cache
     return await refresh_tools(db, server)
+
+
+logger = logging.getLogger(__name__)
+
+# A chat turn waits at most this long for stale tool lists, and a server that just
+# failed isn't asked again for a minute -- one slow or dead server must not add
+# its full timeout to every message.
+_TURN_LIST_DEADLINE_S = 8
+_RETRY_AFTER_S = 60
+# Note: per-process memory; with several API processes each keeps its own.
+_failed_at: dict[uuid.UUID, float] = {}
+
+
+async def tools_for_turn(
+    db: AsyncSession, servers: list[McpServer], max_age_s: int = 600
+) -> dict[uuid.UUID, list[dict]]:
+    """Tool lists for a chat turn, by server id. Fresh caches are used as-is; stale ones
+    are refreshed together (in parallel), and a refresh that fails or runs late falls
+    back to the last good list. Servers with no list at all are left out."""
+    fresh_after = datetime.now(UTC) - timedelta(seconds=max_age_s)
+    stale = [
+        s
+        for s in servers
+        if not (s.tools_cache is not None and s.tools_cached_at and s.tools_cached_at > fresh_after)
+        and time.monotonic() - _failed_at.get(s.id, -math.inf) >= _RETRY_AFTER_S
+    ]
+
+    async def fetch(server: McpServer):
+        token = decrypt_secret(server.encrypted_token) if server.encrypted_token else None
+        return await asyncio.wait_for(list_tools(server.connection_url, token), _TURN_LIST_DEADLINE_S)
+
+    results = await asyncio.gather(*(fetch(s) for s in stale), return_exceptions=True)
+    now = datetime.now(UTC)
+    for server, result in zip(stale, results, strict=True):
+        if isinstance(result, Exception):
+            _failed_at[server.id] = time.monotonic()
+            logger.warning("MCP server %s unavailable, using its last tool list: %s", server.id, type(result).__name__)
+            continue
+        server.tools_cache = [asdict(t) for t in result]
+        server.tools_cached_at = now
+        _failed_at.pop(server.id, None)
+    if stale:
+        await db.flush()
+    return {s.id: s.tools_cache for s in servers if s.tools_cache is not None}

@@ -138,6 +138,8 @@ interface TargetPickerProps {
   onOpenChange?: (open: boolean) => void
   /** Agent preselected in the add form the next time the picker opens. */
   prefillAgentId?: string
+  /** Deployed agents, when the caller already has them; fetched here otherwise. */
+  agents?: Agent[]
 }
 
 /** Top-of-pane pill + popover: picks raw provider/model targets when Agent
@@ -154,6 +156,7 @@ export function TargetPicker({
   open: controlledOpen,
   onOpenChange,
   prefillAgentId,
+  agents: agentsProp,
 }: TargetPickerProps) {
   const [localOpen, setLocalOpen] = useState(false)
   const open = controlledOpen ?? localOpen
@@ -164,13 +167,15 @@ export function TargetPicker({
   const [provider, setProvider] = useState<Provider | ''>(pickDefaultProvider(activeProviders) ?? '')
   const [model, setModel] = useState('')
   const [agentId, setAgentId] = useState('')
-  const [agents, setAgents] = useState<Agent[]>([])
+  const [fetchedAgents, setFetchedAgents] = useState<Agent[]>([])
+  const agents = agentsProp ?? fetchedAgents
 
   useEffect(() => {
+    if (agentsProp !== undefined) return
     listAgents()
-      .then((all) => setAgents(all.filter((a) => a.is_deployed)))
-      .catch(() => setAgents([]))
-  }, [])
+      .then((all) => setFetchedAgents(all.filter((a) => a.is_deployed)))
+      .catch(() => setFetchedAgents([]))
+  }, [agentsProp])
 
   function resetForm() {
     setProvider(pickDefaultProvider(activeProviders) ?? '')

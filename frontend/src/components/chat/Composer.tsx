@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import clsx from 'clsx'
 import { ArrowUp, Bot, Globe, ScanSearch, Users, Wrench } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -127,7 +127,8 @@ export function Composer({
   // Home.tsx never turns into `streaming=true` still releases the lock.
   const sendingRef = useRef(false)
 
-  useEffect(() => {
+  // Layout effect: the box grows before paint, so a new line never flickers at the old height.
+  useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'

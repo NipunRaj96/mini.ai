@@ -25,7 +25,7 @@ class UsageEvent(Base):
     # Nullable: not every usage event bills one specific assistant message (e.g.
     # Tavily search usage). SET NULL so deleting the message keeps the cost history.
     message_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True, index=True
     )
     provider: Mapped[Provider] = mapped_column(Enum(Provider, name="provider_enum"), nullable=False)
     model: Mapped[str] = mapped_column(String, nullable=False)

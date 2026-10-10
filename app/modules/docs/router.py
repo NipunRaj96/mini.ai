@@ -1,10 +1,10 @@
 import uuid
 
-from arq.connections import create_pool
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rate_limit import limiter
+from app.core.queue import enqueue
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
@@ -16,7 +16,6 @@ from app.modules.docs.service import (
     get_document,
     list_documents,
 )
-from app.worker import WorkerSettings
 
 router = APIRouter(prefix="/api/v1/docs", tags=["docs"])
 
@@ -62,14 +61,7 @@ async def upload_document_endpoint(
     document = await create_document(db, user.id, filename, content_type)
     await db.commit()
 
-    # pool-per-request, no app-lifespan wiring for a job queue this
-    # small. Upgrade to a shared app.state pool if upload volume ever makes
-    # per-request connection setup a bottleneck.
-    pool = await create_pool(WorkerSettings.redis_settings)
-    try:
-        await pool.enqueue_job("process_document", str(document.id), raw_bytes, content_type)
-    finally:
-        await pool.aclose()
+    await enqueue("process_document", str(document.id), raw_bytes, content_type)
 
     return document
 

@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -124,9 +125,12 @@ MAX_RESULT_CHARS = 4500
 async def _format_chunks(ctx: ToolContext, chunks: list[Chunk], empty_message: str) -> str:
     if not chunks:
         return empty_message
+    # One query for every source document, not one per excerpt.
+    ids = {chunk.document_id for chunk in chunks}
+    documents = {d.id: d for d in await ctx.db.scalars(select(Document).where(Document.id.in_(ids)))}
     blocks, used = [], 0
     for chunk in chunks:
-        document = await ctx.db.get(Document, chunk.document_id)
+        document = documents[chunk.document_id]
         source = ctx.format_citation(document, chunk.page_number)
         text = chunk.content.strip()
         if len(text) > MAX_EXCERPT_CHARS:
