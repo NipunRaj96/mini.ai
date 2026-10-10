@@ -5,6 +5,7 @@
 services:
   - type: web
     name: miniai-api
+    region: singapore # keep next to the database; a far-away API makes every page load slow
     runtime: docker
     plan: free
     branch: main
@@ -42,6 +43,7 @@ services:
 
   - type: keyvalue
     name: miniai-redis
+    region: singapore # must match the API's region
     plan: free
     maxmemoryPolicy: noeviction
     ipAllowList: []
