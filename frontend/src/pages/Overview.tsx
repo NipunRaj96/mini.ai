@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { FROM_OVERVIEW, useBack } from '../components/PageShell'
 import { Button } from '../components/ui/Button'
+import { useAuth } from '../lib/auth'
 import {
   AgentSheet,
   ApprovalDemo,
@@ -74,7 +75,7 @@ function useActiveSection(ids: string[]) {
           if (entry.isIntersecting) inBand.add(entry.target.id)
           else inBand.delete(entry.target.id)
         }
-        const first = ids.find((id) => inBand.has(id))
+        const first = [...ids].reverse().find((id) => inBand.has(id))
         if (first) setActive(first)
       },
       { rootMargin: '-15% 0px -70% 0px' },
@@ -163,19 +164,44 @@ function Panel({ children, demo, caption }: { children: ReactNode; demo: ReactNo
   )
 }
 
+/** Open to everyone. Signed out, the header carries the brand and the way in;
+ * signed in, it carries the way back. */
 export function Overview() {
-  const navigate = useNavigate()
+  const { isAuthenticated, isLoading } = useAuth()
   const back = useBack()
   const active = useActiveSection(SECTION_IDS)
+  const signedIn = isAuthenticated
+  if (isLoading) return <div className="h-dvh bg-canvas" />
 
   return (
-    <div className="min-h-screen bg-canvas">
+    <div className="min-h-dvh bg-canvas">
       <header className="sticky top-0 z-10 border-b border-rail-border bg-canvas/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-[var(--gutter)] py-3">
-          <p className="m-0 font-display text-sm font-medium text-on-surface">Overview</p>
-          <Button variant="secondary" onClick={back.go}>
-            {back.label}
-          </Button>
+          {signedIn ? (
+            <>
+              <p className="m-0 font-display text-sm font-medium text-on-surface">Overview</p>
+              <Button variant="secondary" onClick={back.go}>
+                {back.label}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Link to="/overview" className="font-display text-lg font-semibold tracking-[-0.02em] text-on-surface">
+                mini.ai
+              </Link>
+              <div className="flex items-center gap-2">
+                <Link to="/login" className={clsx(linkClasses, 'px-3 py-2 font-display text-sm font-medium text-on-surface-mid')}>
+                  Log in
+                </Link>
+                <Link
+                  to="/signup"
+                  className="rounded-sm bg-primary px-4 py-2 font-display text-sm font-medium text-on-primary transition-colors duration-150 hover:bg-primary-hover"
+                >
+                  Sign up
+                </Link>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -212,12 +238,9 @@ export function Overview() {
               screen, build agents that use tools, and let them run on a schedule. You pay each provider directly, and you
               decide what an agent is allowed to do.
             </Prose>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Button onClick={() => navigate('/')}>Start a conversation</Button>
-              <a href="#start" className={clsx(linkClasses, 'font-body text-sm text-on-surface-mid')}>
-                Read the walkthrough
-              </a>
-            </div>
+            <a href="#start" className={clsx(linkClasses, 'w-fit font-body text-sm text-on-surface-mid')}>
+              Read the walkthrough
+            </a>
             <Stage caption="Same question, two models. Each answer gets its own card, so they are easy to compare." className="mt-[var(--space-lg)]">
               <HeroExchange />
             </Stage>
@@ -529,20 +552,34 @@ export function Overview() {
             </div>
           </Section>
 
-          <section aria-labelledby="close-title" className="flex flex-col gap-4 border-t border-rail-border py-[var(--space-xl)]">
-            <h2 id="close-title" className="m-0 font-display text-xl font-medium tracking-[-0.01em] text-on-surface">
-              Start with one conversation
-            </h2>
-            <Prose>
-              Add a key, ask a question, and the rest of this page is reachable from the sidebar when you want it.
-            </Prose>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Button onClick={() => navigate('/')}>Start a conversation</Button>
-              <Link to="/agents" state={FROM_OVERVIEW} className={clsx(linkClasses, 'font-body text-sm text-on-surface-mid')}>
+          {signedIn ? (
+            <section aria-labelledby="close-title" className="flex flex-col gap-4 border-t border-rail-border py-[var(--space-xl)]">
+              <h2 id="close-title" className="m-0 font-display text-xl font-medium tracking-[-0.01em] text-on-surface">
+                Build your first agent
+              </h2>
+              <Prose>Describe what you want done in plain words and the Agent Console sets it up for you to review.</Prose>
+              <Link
+                to="/agents"
+                state={FROM_OVERVIEW}
+                className="w-fit rounded-sm border border-rail-border px-4 py-2 font-display text-sm font-medium text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
+              >
                 Open the Agent Console
               </Link>
-            </div>
-          </section>
+            </section>
+          ) : (
+            <section aria-labelledby="close-title" className="flex flex-col gap-4 border-t border-rail-border py-[var(--space-xl)]">
+              <h2 id="close-title" className="m-0 font-display text-xl font-medium tracking-[-0.01em] text-on-surface">
+                Start with one conversation
+              </h2>
+              <Prose>Create an account, add a key from any provider, and ask a question. The rest builds on that.</Prose>
+              <Link
+                to="/signup"
+                className="w-fit rounded-sm bg-primary px-4 py-2 font-display text-sm font-medium text-on-primary transition-colors duration-150 hover:bg-primary-hover"
+              >
+                Create an account
+              </Link>
+            </section>
+          )}
         </main>
       </div>
     </div>

@@ -85,14 +85,8 @@ function App() {
               </RequireAuth>
             }
           />
-          <Route
-            path="/overview"
-            element={
-              <RequireAuth>
-                <Overview />
-              </RequireAuth>
-            }
-          />
+          {/* Open to everyone: the header adapts to signed-in and signed-out visitors. */}
+          <Route path="/overview" element={<Overview />} />
           <Route
             path="/settings"
             element={
