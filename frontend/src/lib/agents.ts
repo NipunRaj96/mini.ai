@@ -3,6 +3,7 @@
  * apiFetch wrappers, no extra state/caching here.
  */
 import { apiFetch } from './api'
+import type { Provider } from './chat'
 
 export type OutputFormat = 'structured_markdown' | 'strict_json' | 'executive_brief' | 'custom'
 
@@ -18,6 +19,9 @@ export interface Agent {
   allowed_tools: string[]
   mcp_server_ids: string[]
   is_deployed: boolean
+  default_provider: Provider | null
+  default_model: string | null
+  skill_ids: string[]
   created_at: string
   updated_at: string
 }
@@ -33,6 +37,16 @@ export interface AgentInput {
   allowed_tools?: string[]
   mcp_server_ids?: string[]
   is_deployed?: boolean
+  default_provider?: Provider | null
+  default_model?: string | null
+  skill_ids?: string[]
+}
+
+/** Unsaved suggestion from POST /agents/draft: an agent's editable fields, nothing persisted. */
+export type AgentDraft = Omit<Agent, 'id' | 'is_deployed' | 'created_at' | 'updated_at'>
+
+export function draftAgent(input: { description: string; provider: Provider; model: string }): Promise<AgentDraft> {
+  return apiFetch<AgentDraft>('/api/v1/agents/draft', { method: 'POST', body: JSON.stringify(input) })
 }
 
 export function listAgents(): Promise<Agent[]> {

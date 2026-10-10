@@ -46,12 +46,12 @@ async def _chunk_embed_and_store(
 
     embeddings = await embedder.embed([text for text, _ in pieces]) if pieces else []
 
-    for index, ((text, page_number), embedding) in enumerate(zip(pieces, embeddings, strict=True)):
+    for index, ((content, page_number), embedding) in enumerate(zip(pieces, embeddings, strict=True)):
         db.add(
             Chunk(
                 document_id=document_id,
                 chunk_index=index,
-                content=text,
+                content=content,
                 page_number=page_number,
                 embedding=embedding,
             )

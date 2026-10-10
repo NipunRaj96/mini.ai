@@ -1,9 +1,11 @@
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
+from app.modules.agents.service import AgentNotFoundError, get_agent
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
 from app.modules.memory.schemas import (
@@ -28,16 +30,23 @@ async def add_memory_endpoint(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    memory = await add_memory(db, user.id, body.content)
+    if body.agent_id is not None:
+        try:
+            await get_agent(db, user.id, body.agent_id)
+        except AgentNotFoundError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown agent") from exc
+    memory = await add_memory(db, user.id, body.content, agent_id=body.agent_id)
     await db.commit()
     return memory
 
 
 @router.get("", response_model=list[MemoryResponse])
 async def list_memories_endpoint(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    agent_id: Literal["shared"] | uuid.UUID | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    return await list_memories(db, user.id)
+    return await list_memories(db, user.id, scope=agent_id or "all")
 
 
 @router.delete("/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)

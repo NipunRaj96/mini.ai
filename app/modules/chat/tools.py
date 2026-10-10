@@ -7,13 +7,17 @@ Each tool wraps an EXISTING helper (hybrid_search, TavilyProvider, run_deep_rese
 -- none of that retrieval logic is reimplemented here.
 """
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.quota import take_system_allowance
 
 from app.modules.chat.deep_research import DeepResearchResult, run_deep_research
 from app.modules.chat.service import _safe_error_message
@@ -79,8 +83,7 @@ class ToolContext:
     format_citation: Callable[[Document, int | None], str]
     tavily_key: str | None = None
     # Called with the search's latency in ms, only when a search actually ran
-    # (the model may never call the tool at all) -- mirrors chat/router.py's
-    # existing _record_tavily_usage pattern, just deferred to call time.
+    # (the model may never call the tool at all).
     record_tavily_usage: Callable[[int], Awaitable[None]] | None = None
     # search_docs scoping (the sidebar's Docs checklist) -- None means unscoped,
     # matching hybrid_search's own document_ids semantics.
@@ -88,17 +91,63 @@ class ToolContext:
     # deep_research's internal judge calls go straight through one target's
     # adapter, same as the old pre-run code did.
     judge_target: "Target | None" = None
+    # True when web search runs on the platform's own Tavily key: that one is
+    # rationed per user per day.
+    system_tavily: bool = False
+    # Tools beyond the 3 built-ins (MCP, delegation, skills), each already bound
+    # to whatever request state it needs.
+    extra_executors: dict[str, Callable[[dict], Awaitable[str]]] = field(default_factory=dict)
+    # Tool names that must wait for the user's explicit OK before running.
+    needs_approval: set[str] = field(default_factory=set)
+    # Both None means nobody is there to ask (an unattended routine run), so any
+    # approval-gated call is declined.
+    open_approval: Callable[[str], Awaitable[bool]] | None = None
+    await_approval: Callable[[str], Awaitable[bool]] | None = None
+    # Unattended runs: park the call in the user's inbox instead of declining it.
+    # Returns the text fed back to the model.
+    defer_approval: Callable[[str, dict], Awaitable[str]] | None = None
+    # Names actually offered this turn; anything else the model asks for is refused.
+    offered: set[str] | None = None
+    # Parallel targets share one AsyncSession, which can't be used concurrently.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+# Every tool result is resent on each later round, so keep it tight: this is
+# both the user's token bill and free tiers' per-minute token limits.
+MAX_EXCERPT_CHARS = 900
+MAX_RESULT_CHARS = 4500
 
 
 async def _format_chunks(ctx: ToolContext, chunks: list[Chunk], empty_message: str) -> str:
     if not chunks:
         return empty_message
-    blocks = []
+    blocks, used = [], 0
     for chunk in chunks:
         document = await ctx.db.get(Document, chunk.document_id)
         source = ctx.format_citation(document, chunk.page_number)
-        blocks.append(f"{source}\n{chunk.content}")
+        text = chunk.content.strip()
+        if len(text) > MAX_EXCERPT_CHARS:
+            text = text[:MAX_EXCERPT_CHARS].rsplit(" ", 1)[0] + "…"
+        block = f"{source}\n{text}"
+        if blocks and used + len(block) > MAX_RESULT_CHARS:
+            break
+        blocks.append(block)
+        used += len(block)
     return "\n\n".join(blocks)
+
+
+SEARCH_LIMIT_MESSAGE = (
+    "tool failed: today's shared web-search allowance is used up. Tell the user they can "
+    "add their own Tavily key in Settings for unlimited search; answer without it for now."
+)
+
+
+async def _search_allowed(ctx: ToolContext, cost: int) -> bool:
+    if not ctx.system_tavily:
+        return True
+    return await take_system_allowance(
+        "search", ctx.user_id, get_settings().system_searches_per_user_daily, cost
+    )
 
 
 async def _execute_web_search(args: dict, ctx: ToolContext) -> str:
@@ -107,6 +156,8 @@ async def _execute_web_search(args: dict, ctx: ToolContext) -> str:
         return "tool failed: no query provided"
     if not ctx.tavily_key:
         return "tool failed: no web search key available"
+    if not await _search_allowed(ctx, cost=1):
+        return SEARCH_LIMIT_MESSAGE
 
     start = time.monotonic()
     results = await TavilyProvider(ctx.tavily_key).search(query)
@@ -139,6 +190,9 @@ async def _execute_deep_research(args: dict, ctx: ToolContext) -> str:
         return "tool failed: no query provided"
     if not ctx.tavily_key or ctx.judge_target is None:
         return "tool failed: deep research unavailable"
+    # A research run does up to three searches.
+    if not await _search_allowed(ctx, cost=3):
+        return SEARCH_LIMIT_MESSAGE
 
     start = time.monotonic()
     document_ids: list[uuid.UUID] = []
@@ -183,10 +237,16 @@ async def execute_tool(name: str, args: dict, ctx: ToolContext) -> str:
     sinks the whole target stream. Same discipline as _safe_error_message: never
     leak a raw exception string (it can carry a query param API key) into a
     message that gets persisted and replayed as history."""
+    offered = getattr(ctx, "offered", None)
     executor = _EXECUTORS.get(name)
-    if executor is None:
+    extra = getattr(ctx, "extra_executors", {}).get(name)
+    if (executor is None and extra is None) or (offered is not None and name not in offered):
         return f"tool failed: unknown tool '{name}'"
+    lock = getattr(ctx, "lock", None)
     try:
-        return await executor(args, ctx)
+        if lock is None:
+            return await executor(args, ctx) if executor else await extra(args or {})
+        async with lock:
+            return await executor(args, ctx) if executor else await extra(args or {})
     except Exception as exc:
         return f"tool failed: {_safe_error_message(exc)}"

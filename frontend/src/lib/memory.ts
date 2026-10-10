@@ -8,6 +8,7 @@ export interface Memory {
   id: string
   content: string
   source: 'manual' | 'auto'
+  agent_id?: string | null
   created_at: string
 }
 
@@ -15,14 +16,15 @@ export interface MemorySettings {
   enabled: boolean
 }
 
-export function listMemories(): Promise<Memory[]> {
-  return apiFetch<Memory[]>('/api/v1/memory')
+/** No agentId = every memory; an agent's id = only that agent's own. */
+export function listMemories(agentId?: string): Promise<Memory[]> {
+  return apiFetch<Memory[]>(agentId ? `/api/v1/memory?agent_id=${encodeURIComponent(agentId)}` : '/api/v1/memory')
 }
 
-export function addMemory(content: string): Promise<Memory> {
+export function addMemory(content: string, agentId?: string): Promise<Memory> {
   return apiFetch<Memory>('/api/v1/memory', {
     method: 'POST',
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(agentId ? { content, agent_id: agentId } : { content }),
   })
 }
 

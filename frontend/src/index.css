@@ -73,6 +73,14 @@ body {
   outline: none;
 }
 
+/* Still scrollable (touch/trackpad), just without the bar -- for short pill rows. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* Native checkboxes default to browser blue, which isn't in this monochrome
    palette -- tint them with the same neutral used for the focus ring. */
 input[type='checkbox'] {

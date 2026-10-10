@@ -17,6 +17,23 @@ export function addKey(provider: Provider, label: string, apiKey: string): Promi
   })
 }
 
+export interface KeyCheck {
+  ok: boolean
+  model_count: number | null
+  error: string | null
+}
+
+export function checkKey(provider: Provider, apiKey: string): Promise<KeyCheck> {
+  return apiFetch<KeyCheck>('/api/v1/keys/test', {
+    method: 'POST',
+    body: JSON.stringify({ provider, api_key: apiKey }),
+  })
+}
+
+export function checkSavedKey(id: string): Promise<KeyCheck> {
+  return apiFetch<KeyCheck>(`/api/v1/keys/${id}/test`, { method: 'POST' })
+}
+
 export function setKeyActive(id: string, isActive: boolean): Promise<ApiKey> {
   return apiFetch<ApiKey>(`/api/v1/keys/${id}`, {
     method: 'PATCH',

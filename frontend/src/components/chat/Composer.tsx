@@ -1,8 +1,67 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import clsx from 'clsx'
+import { Link } from 'react-router-dom'
 import { Button } from '../ui/Button'
+import type { Agent } from '../../lib/agents'
 import type { Provider } from '../../lib/chat'
+import type { Skill } from '../../lib/skills'
+import { MentionMenu, type MentionItem } from './MentionMenu'
 import type { ComposerTarget } from './TargetPicker'
+
+export interface SendOptions {
+  useWebSearch: boolean
+  useDeepResearch: boolean
+  useMcp: boolean
+  useAgents: boolean
+}
+
+const MCP_PREF_KEY = 'mini_ai_use_mcp'
+const AGENTS_PREF_KEY = 'mini_ai_use_agents'
+
+// Storage can throw (private mode, blocked site data) -- default to on.
+function readPref(key: string): boolean {
+  try {
+    return localStorage.getItem(key) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+function writePref(key: string, on: boolean) {
+  try {
+    localStorage.setItem(key, on ? 'on' : 'off')
+  } catch {
+    // not remembered this time; the toggle itself still works
+  }
+}
+
+function pillClass(active: boolean) {
+  return clsx(
+    'shrink-0 whitespace-nowrap rounded-pill border px-3 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
+    'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50',
+    'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
+    active
+      ? 'border-accent bg-rail-hover text-on-surface'
+      : 'border-rail-border bg-rail-elevated text-on-surface-mid hover:text-on-surface',
+  )
+}
+
+/** `/` or `@` at the start of the word the caret is in. */
+const MENTION_RE = /(^|\s)([/@])([^\s/@]*)$/
+
+interface Mention {
+  trigger: '/' | '@'
+  start: number
+  end: number
+  query: string
+}
+
+function findMention(text: string, caret: number): Mention | null {
+  const m = MENTION_RE.exec(text.slice(0, caret))
+  if (!m) return null
+  const start = m.index + m[1].length
+  return { trigger: m[2] as '/' | '@', start, end: caret, query: m[3].toLowerCase() }
+}
 
 interface ComposerProps {
   activeProviders: Provider[]
@@ -13,7 +72,14 @@ interface ComposerProps {
   onToggleAgentMode: () => void
   synthesize: boolean
   onSynthesizeChange: (value: boolean) => void
-  onSend: (content: string, opts: { useWebSearch: boolean; useDeepResearch: boolean }) => void | Promise<void>
+  onSend: (content: string, opts: SendOptions) => void | Promise<void>
+  /** For the `/` menu. */
+  skills?: Skill[]
+  /** Deployed agents, for the `@` menu and the Agents toggle. */
+  agents?: Agent[]
+  onMentionAgent?: (agent: Agent) => void
+  /** At least one active MCP server -- shows the Tools toggle. */
+  mcpAvailable?: boolean
 }
 
 /** Floating input dock: mode toggles + auto-growing textarea. Target
@@ -30,10 +96,19 @@ export function Composer({
   synthesize,
   onSynthesizeChange,
   onSend,
+  skills = [],
+  agents = [],
+  onMentionAgent,
+  mcpAvailable = false,
 }: ComposerProps) {
   const [input, setInput] = useState('')
   const [useWebSearch, setUseWebSearch] = useState(false)
   const [useDeepResearch, setUseDeepResearch] = useState(false)
+  const [useMcp, setUseMcp] = useState(() => readPref(MCP_PREF_KEY))
+  const [useAgents, setUseAgents] = useState(() => readPref(AGENTS_PREF_KEY))
+  const [mention, setMention] = useState<Mention | null>(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const pendingCaret = useRef<number | null>(null)
   const [focused, setFocused] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // Synchronous lock, released in submit()'s own finally once onSend's promise
@@ -50,13 +125,20 @@ export function Composer({
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`
+    if (pendingCaret.current !== null) {
+      el.setSelectionRange(pendingCaret.current, pendingCaret.current)
+      pendingCaret.current = null
+    }
   }, [input])
 
   if (noActiveKeys) {
     return (
-      <div className="absolute inset-x-0 bottom-0 flex justify-center px-[var(--space-lg)] pb-[var(--space-lg)]">
+      <div className="absolute inset-x-0 bottom-0 flex justify-center px-[var(--gutter)] pb-[var(--gutter)]">
         <div className="w-full max-w-4xl rounded-lg border border-rail-border bg-surface px-[var(--space-lg)] py-[var(--space-md)] font-body text-sm text-on-surface-mid">
-          Add a provider key in Settings to start chatting.
+          <Link to="/settings?add=key" className="rounded-sm text-on-surface underline underline-offset-2 hover:text-primary-hover">
+            Add a provider key in Settings
+          </Link>{' '}
+          to start chatting.
         </div>
       </div>
     )
@@ -79,20 +161,80 @@ export function Composer({
   const hasAgentTargets = agentMode && enabledCount > 0
   const effectiveUseWebSearch = !hasAgentTargets && useWebSearch
   const effectiveUseDeepResearch = !hasAgentTargets && useDeepResearch
+  // Agents bring their own MCP servers, so the Tools toggle only applies to raw sends.
+  const showTools = mcpAvailable && !hasAgentTargets
+  // Delegation is for raw chats; in Agent Mode the user is already picking agents.
+  const showAgents = agents.length > 0 && !agentMode
+
+  const source = mention?.trigger === '/' ? skills : mention?.trigger === '@' ? agents : []
+  const menuItems: MentionItem[] = source
+    .filter((x) => x.name.toLowerCase().includes(mention?.query ?? ''))
+    .map((x) => ({ id: x.id, label: mention?.trigger === '/' ? `/${x.name}` : x.name, hint: 'description' in x ? x.description : x.role }))
+  // No matches among existing items: hide the menu so Enter still sends.
+  // Nothing to pick at all: show the one "create one" hint instead.
+  const menuOpen = mention !== null && (menuItems.length > 0 || source.length === 0)
+
+  function updateMention(text: string, caret: number) {
+    setMention(findMention(text, caret))
+    setActiveIndex(0)
+  }
+
+  function pick(item: MentionItem) {
+    if (!mention) return
+    const before = input.slice(0, mention.start)
+    const after = input.slice(mention.end)
+    if (mention.trigger === '/') {
+      const insert = `/${skills.find((s) => s.id === item.id)?.name ?? ''} `
+      setInput(before + insert + after.replace(/^ /, ''))
+      pendingCaret.current = before.length + insert.length
+    } else {
+      setInput(before + after.replace(/^ /, ''))
+      pendingCaret.current = before.length
+      const agent = agents.find((a) => a.id === item.id)
+      if (agent) onMentionAgent?.(agent)
+    }
+    setMention(null)
+  }
 
   async function submit() {
     if (!canSend || sendingRef.current) return
     sendingRef.current = true
     const text = input.trim()
     setInput('')
+    setMention(null)
     try {
-      await onSend(text, { useWebSearch: effectiveUseWebSearch, useDeepResearch: effectiveUseDeepResearch })
+      await onSend(text, {
+        useWebSearch: effectiveUseWebSearch,
+        useDeepResearch: effectiveUseDeepResearch,
+        useMcp: showTools && useMcp,
+        useAgents: showAgents && useAgents,
+      })
     } finally {
       sendingRef.current = false
     }
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (menuOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setMention(null)
+        return
+      }
+      if (menuItems.length > 0) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault()
+          const step = e.key === 'ArrowDown' ? 1 : -1
+          setActiveIndex((i) => (i + step + menuItems.length) % menuItems.length)
+          return
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault()
+          pick(menuItems[Math.min(activeIndex, menuItems.length - 1)])
+          return
+        }
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       submit()
@@ -100,27 +242,20 @@ export function Composer({
   }
 
   return (
-    <div className="absolute inset-x-0 bottom-0 flex justify-center px-[var(--space-lg)] pb-[var(--space-lg)]">
+    <div className="absolute inset-x-0 bottom-0 flex justify-center px-[var(--gutter)] pb-[var(--gutter)]">
       <div
         className={clsx(
           'w-full max-w-4xl rounded-lg border bg-surface p-[var(--space-md)] shadow-[var(--shadow-level3)] transition-colors duration-150',
           focused ? 'border-[#2f323c]' : 'border-rail-border',
         )}
       >
-        <div className="mb-[var(--space-sm)] flex flex-nowrap items-center gap-2 overflow-x-auto">
+        <div className="scrollbar-none mb-[var(--space-sm)] flex flex-nowrap items-center gap-2 overflow-x-auto max-md:pr-6 max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-1.5rem),transparent)]">
           <button
             type="button"
             aria-pressed={agentMode}
             disabled={streaming}
             onClick={onToggleAgentMode}
-            className={clsx(
-              'shrink-0 whitespace-nowrap rounded-pill border px-3 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
-              'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50',
-              'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
-              agentMode
-                ? 'border-accent bg-rail-hover text-on-surface'
-                : 'border-rail-border bg-rail-elevated text-on-surface-mid hover:text-on-surface',
-            )}
+            className={pillClass(agentMode)}
           >
             Agent Mode
           </button>
@@ -135,14 +270,7 @@ export function Composer({
                   setUseWebSearch((v) => !v)
                   if (!useWebSearch) setUseDeepResearch(false)
                 }}
-                className={clsx(
-                  'shrink-0 whitespace-nowrap rounded-pill border px-3 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
-                  'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50',
-                  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
-                  useWebSearch
-                    ? 'border-accent bg-rail-hover text-on-surface'
-                    : 'border-rail-border bg-rail-elevated text-on-surface-mid hover:text-on-surface',
-                )}
+                className={pillClass(useWebSearch)}
               >
                 Web Search
               </button>
@@ -154,18 +282,42 @@ export function Composer({
                   setUseDeepResearch((v) => !v)
                   if (!useDeepResearch) setUseWebSearch(false)
                 }}
-                className={clsx(
-                  'shrink-0 whitespace-nowrap rounded-pill border px-3 py-1 font-display text-[11px] font-medium uppercase tracking-[0.03em]',
-                  'transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50',
-                  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
-                  useDeepResearch
-                    ? 'border-accent bg-rail-hover text-on-surface'
-                    : 'border-rail-border bg-rail-elevated text-on-surface-mid hover:text-on-surface',
-                )}
+                className={pillClass(useDeepResearch)}
               >
                 Deep Research
               </button>
             </>
+          )}
+
+          {showTools && (
+            <button
+              type="button"
+              aria-pressed={useMcp}
+              disabled={streaming}
+              title="Let mini.ai use tools from your connected apps"
+              onClick={() => {
+                setUseMcp(!useMcp)
+                writePref(MCP_PREF_KEY, !useMcp)
+              }}
+              className={pillClass(useMcp)}
+            >
+              Tools
+            </button>
+          )}
+          {showAgents && (
+            <button
+              type="button"
+              aria-pressed={useAgents}
+              disabled={streaming}
+              title="Let mini.ai hand parts of a request to your agents"
+              onClick={() => {
+                setUseAgents(!useAgents)
+                writePref(AGENTS_PREF_KEY, !useAgents)
+              }}
+              className={pillClass(useAgents)}
+            >
+              Agents
+            </button>
           )}
         </div>
 
@@ -184,17 +336,41 @@ export function Composer({
           </label>
         )}
 
-        <div className="flex items-end gap-[var(--space-sm)]">
+        <div className="relative flex items-end gap-[var(--space-sm)]">
+          {menuOpen && (
+            <MentionMenu
+              id="composer-mention-menu"
+              label={mention.trigger === '/' ? 'Skills' : 'Agents'}
+              items={menuItems}
+              activeIndex={activeIndex}
+              onPick={pick}
+              onHover={setActiveIndex}
+              empty={
+                mention.trigger === '/'
+                  ? { text: 'No skills yet — create one in Settings', to: '/settings' }
+                  : { text: 'No deployed agents yet — open the Agent Console', to: '/agents' }
+              }
+            />
+          )}
           <textarea
             ref={textareaRef}
             rows={1}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value)
+              updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length)
+            }}
             onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            onBlur={() => {
+              setFocused(false)
+              setMention(null)
+            }}
             onKeyDown={handleKeyDown}
+            aria-autocomplete="list"
+            aria-controls={menuOpen ? 'composer-mention-menu' : undefined}
+            aria-activedescendant={menuOpen && menuItems.length > 0 ? `composer-mention-menu-${activeIndex}` : undefined}
             placeholder="Ask anything"
-            className="composer-textarea max-h-60 flex-1 resize-none bg-transparent font-body text-sm text-on-surface placeholder:text-on-surface-low focus:outline-none"
+            className="composer-textarea max-h-60 min-w-0 flex-1 resize-none bg-transparent font-body text-sm text-on-surface placeholder:text-on-surface-low focus:outline-none"
           />
           <Button onClick={submit} disabled={!canSend} loading={streaming}>
             Send

@@ -1,16 +1,24 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './lib/auth'
-import { AgentConsole } from './pages/AgentConsole'
-import { Home } from './pages/Home'
 import { Login } from './pages/Login'
-import { Settings } from './pages/Settings'
 import { Signup } from './pages/Signup'
 import { RequireAuth, RequireGuest } from './routes/AuthGuard'
+
+// Signed-in pages load on demand so the login screen doesn't download the
+// markdown renderer and every page of the app up front.
+const Home = lazy(() => import('./pages/Home').then((m) => ({ default: m.Home })))
+const AgentConsole = lazy(() => import('./pages/AgentConsole').then((m) => ({ default: m.AgentConsole })))
+const Routines = lazy(() => import('./pages/Routines').then((m) => ({ default: m.Routines })))
+const Inbox = lazy(() => import('./pages/Inbox').then((m) => ({ default: m.Inbox })))
+const Activity = lazy(() => import('./pages/Activity').then((m) => ({ default: m.Activity })))
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })))
 
 function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <Suspense fallback={<div className="h-screen bg-canvas" />}>
         <Routes>
           <Route
             path="/login"
@@ -53,6 +61,30 @@ function App() {
             }
           />
           <Route
+            path="/routines"
+            element={
+              <RequireAuth>
+                <Routines />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/inbox"
+            element={
+              <RequireAuth>
+                <Inbox />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/activity"
+            element={
+              <RequireAuth>
+                <Activity />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/settings"
             element={
               <RequireAuth>
@@ -62,6 +94,7 @@ function App() {
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   )

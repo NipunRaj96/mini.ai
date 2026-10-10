@@ -1,5 +1,6 @@
 import json
 import uuid
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,12 +21,17 @@ class MemoryNotFoundError(Exception):
     pass
 
 
-async def list_memories(db: AsyncSession, user_id: uuid.UUID) -> list[UserMemory]:
-    rows = await db.scalars(
-        select(UserMemory)
-        .where(UserMemory.user_id == user_id)
-        .order_by(UserMemory.created_at.desc())
-    )
+async def list_memories(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    scope: Literal["all", "shared"] | uuid.UUID = "all",
+) -> list[UserMemory]:
+    query = select(UserMemory).where(UserMemory.user_id == user_id)
+    if scope == "shared":
+        query = query.where(UserMemory.agent_id.is_(None))
+    elif scope != "all":
+        query = query.where(UserMemory.agent_id == scope)
+    rows = await db.scalars(query.order_by(UserMemory.created_at.desc()))
     return list(rows.all())
 
 
@@ -34,9 +40,11 @@ async def add_memory(
     user_id: uuid.UUID,
     content: str,
     source: MemorySource | str = MemorySource.MANUAL,
+    agent_id: uuid.UUID | None = None,
 ) -> UserMemory | None:
     source = MemorySource(source)
-    existing = await list_memories(db, user_id)
+    # Dedup and the cap both apply within one scope: shared, or this agent's own.
+    existing = await list_memories(db, user_id, scope=agent_id or "shared")
 
     # Dedup only applies to auto-extracted memories -- a manual add is an
     # explicit user action and always succeeds untouched. Cheap substring
@@ -58,7 +66,7 @@ async def add_memory(
             await db.delete(oldest_auto)
             await db.flush()
 
-    memory = UserMemory(user_id=user_id, content=content, source=source)
+    memory = UserMemory(user_id=user_id, agent_id=agent_id, content=content, source=source)
     db.add(memory)
     await db.flush()
     return memory
@@ -72,23 +80,37 @@ async def delete_memory(db: AsyncSession, user_id: uuid.UUID, memory_id: uuid.UU
     await db.flush()
 
 
-async def get_memory_context_block(db: AsyncSession, user_id: uuid.UUID) -> str | None:
+def _bullets(memories: list[UserMemory]) -> str:
+    return "\n".join(f"- {memory.content}" for memory in memories)
+
+
+async def get_memory_context_block(
+    db: AsyncSession, user_id: uuid.UUID, agent_id: uuid.UUID | None = None
+) -> str | None:
     user = await db.get(User, user_id)
     if user is None or not user.memory_enabled:
         return None
-    memories = await list_memories(db, user_id)
-    if not memories:
-        return None
-    lines = "\n".join(f"- {memory.content}" for memory in memories)
-    return (
-        "What you know about this user from past interactions (use only if genuinely "
-        "relevant to the current message, don't force it into unrelated replies):\n"
-        f"{lines}"
-    )
+    parts = []
+    shared = await list_memories(db, user_id, scope="shared")
+    if shared:
+        parts.append(
+            "What you know about this user from past interactions (use only if genuinely "
+            "relevant to the current message, don't force it into unrelated replies):\n"
+            f"{_bullets(shared)}"
+        )
+    if agent_id is not None:
+        learned = await list_memories(db, user_id, scope=agent_id)
+        if learned:
+            parts.append(f"What you've learned in your role as this agent:\n{_bullets(learned)}")
+    return "\n\n".join(parts) or None
 
 
 async def extract_and_save_memories(
-    user_id: uuid.UUID, message: str, answers: list[str], target: Target
+    user_id: uuid.UUID,
+    message: str,
+    answers: list[str],
+    target: Target,
+    agent_id: uuid.UUID | None = None,
 ) -> None:
     """Best-effort, fire-and-forget: a throwaway extraction call straight to
     `target`'s adapter (same bypass-persistence pattern as deep_research.py's
@@ -121,14 +143,18 @@ async def extract_and_save_memories(
         ):
             text += chunk.delta
 
-        facts = json.loads(text)
+        # Models often wrap the array in prose or a code fence.
+        start, end = text.find("["), text.rfind("]")
+        facts = json.loads(text[start : end + 1]) if start != -1 and end > start else []
         if not isinstance(facts, list) or not facts:
             return
 
         async with async_session_factory() as session:
             for fact in facts:
                 if isinstance(fact, str) and fact.strip():
-                    await add_memory(session, user_id, fact.strip(), source=MemorySource.AUTO)
+                    await add_memory(
+                        session, user_id, fact.strip(), source=MemorySource.AUTO, agent_id=agent_id
+                    )
             await session.commit()
     except Exception as exc:
         print(f"memory extraction failed: {exc!r}")

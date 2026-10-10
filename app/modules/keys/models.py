@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, LargeBinary, String, func
+from sqlalchemy import Index, Boolean, DateTime, Enum, ForeignKey, LargeBinary, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,6 +21,7 @@ class Provider(str, enum.Enum):
 
 class ProviderKey(Base):
     __tablename__ = "provider_keys"
+    __table_args__ = (Index("ix_provider_keys_user_provider", "user_id", "provider"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(

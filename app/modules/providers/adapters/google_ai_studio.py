@@ -3,7 +3,14 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from app.modules.providers.base import ChatChunk, ChatMessage, ModelInfo, ToolCall, ToolDef
+from app.modules.providers.base import (
+    ChatChunk,
+    ChatMessage,
+    ModelInfo,
+    ToolCall,
+    ToolDef,
+    shared_http_client,
+)
 
 _BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -46,7 +53,7 @@ def _to_wire_contents(messages: list[ChatMessage]) -> list[dict]:
 class GoogleAIStudioProvider:
     def __init__(self, api_key: str, client: httpx.AsyncClient | None = None):
         self._api_key = api_key
-        self._client = client or httpx.AsyncClient(timeout=60.0)
+        self._client = client or shared_http_client()
 
     def _headers(self) -> dict[str, str]:
         # Header, not a `?key=` query param -- a query param ends up in

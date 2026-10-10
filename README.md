@@ -47,6 +47,19 @@ closer to a small room full of models you get to assemble yourself.
   just to compare answers."** — add your own free-tier keys for whichever
   providers you want, and pay each provider directly for only what you
   actually use. No middleman subscription markup.
+- **"Every weekday at 8am, brief me on what changed in my field."** — set
+  up a routine once (a prompt, a model or agent, a schedule) and it runs on
+  its own, posting each result into its own inbox thread. A webhook URL lets
+  any other app (GitHub, Stripe, Zapier…) start it too.
+- **"Ask my research agent, then summarise it for me."** — your agents can
+  hand work to each other. A general chat can pass a sub-task to the right
+  specialist by name and fold the answer back in, the way a chief of staff
+  delegates.
+- **"Connect it to my tools, but ask me before it does anything."** — plug
+  in any MCP server (Notion, GitHub, your own) and decide per tool: allow,
+  ask first, or block. Asked actions pause for an Approve/Deny click in the
+  chat; scheduled runs park them in an Inbox that runs each approved action
+  exactly once.
 - **"Remember that I prefer short answers."** — tell mini.ai something about
   yourself once, or let it quietly notice patterns across conversations, and
   it carries that into future chats — the same idea as ChatGPT/Claude's own
@@ -84,6 +97,29 @@ closer to a small room full of models you get to assemble yourself.
   details across conversations (your role, preferences, how you like
   answers phrased). One toggle turns the whole thing off if you'd rather it
   forgot everything the moment you close the tab.
+- **Every major provider.** Groq, Google AI Studio, OpenAI, Anthropic,
+  OpenRouter and Hugging Face all stream and call tools through one
+  interface. Keys are checked live before they're saved, and model pickers
+  only list models that can actually chat.
+- **Connected tools (MCP).** Add any remote MCP server, test it, and set
+  each of its tools to Allow, Ask or Block. Connections are pinned to the
+  address that was checked, so a server can't be used to reach your
+  internal network.
+- **Human approval built in.** Anything set to "Ask" pauses the answer
+  until you approve it, with a 5-minute timeout. Unattended runs send it to
+  your Inbox instead of guessing.
+- **Routines.** Run a prompt or an agent every N minutes, daily at a set
+  time on chosen weekdays (in your time zone), on demand, or from a webhook.
+  Each routine keeps its own conversation as an inbox with unread dots.
+- **Skills.** Save reusable instructions once and type `/name` to apply
+  them, attach them to an agent, or let the model load one when it fits.
+- **Agents that work together.** Agents can have their own default model,
+  skills, tools and private memory, can be `@mentioned` mid-chat, and can
+  delegate to each other. Describe an agent in plain words and mini.ai
+  drafts it for you to review.
+- **Branching and activity.** Branch any conversation from any answer to
+  explore an alternative, and see every tool call and approval in one
+  Activity timeline.
 - **Usage, actually visible.** Every request's tokens, latency, and
   estimated cost land in a dashboard instead of a black box you find out
   about at the end of the month.
@@ -149,17 +185,39 @@ Backend at `localhost:8000/docs`, frontend at `localhost:5173`. Ctrl+C stops
 all three processes `dev.sh` starts. Add your own provider keys from the
 Settings page once you're in — nothing works without at least one.
 
+## Deploying
+
+The frontend is a static site (Vercel, Netlify, anything). The backend is a
+long-running FastAPI process plus an `arq` worker, with Postgres (pgvector)
+and Redis, so it belongs on a host that runs containers or processes
+(Render, Railway, Fly.io), not on serverless functions.
+
+| Where | Variable | Notes |
+|---|---|---|
+| Frontend | `VITE_API_BASE_URL` | Public URL of the backend. The only variable the frontend uses; never put a secret in a `VITE_` variable. |
+| Backend + worker | `DATABASE_URL` | `postgresql+asyncpg://…`, needs the `vector` extension |
+| Backend + worker | `REDIS_URL` | Approvals, quotas and background jobs |
+| Backend + worker | `JWT_SECRET_KEY` | 32+ random characters |
+| Backend + worker | `ENCRYPTION_MASTER_KEY` | Fernet key that encrypts users' stored API keys; losing it loses every stored key |
+| Backend | `CORS_ORIGINS` | Your exact frontend origin, e.g. `https://app.example.com` |
+| Backend | `MINIAI_SYSTEM_GROQ_API_KEY`, `MINIAI_SYSTEM_TAVILY_API_KEY` | Optional platform keys for titles and the search fallback, rationed per user per day |
+| Backend | `API_DOCS_ENABLED=false` | Hides the endpoint listing |
+
+Start the API with `uvicorn app.main:app --host 0.0.0.0 --port $PORT
+--proxy-headers --forwarded-allow-ips="*"` (so rate limits see each visitor's
+real IP behind the host's proxy) and the worker with `arq
+app.worker.WorkerSettings`. Run `alembic upgrade head` on each release.
+
 ## Status
 
 Backend and frontend are both feature-complete for the current scope:
 multi-provider chat, agent console, multi-agent collaboration with
-judge/consensus, real agentic tool use (web search / doc search / deep
-research, model's own choice), docs/RAG with citations, persistent memory,
-and a settings/usage dashboard. Tested end-to-end against real provider
+judge/consensus and delegation, real agentic tool use (web search / doc
+search / deep research / MCP tools, model's own choice) with human approval,
+routines with an approval inbox, skills, docs/RAG with citations, scoped
+persistent memory, and a settings/usage dashboard. Tested end-to-end against real provider
 traffic, not just mocks, and independently security-reviewed before launch.
 
 There's plenty still worth doing — this is a project I keep iterating on,
-not a finished product with a version-1.0 stamp on it. Connecting external
-tool servers (MCP) is the next natural step on top of the tool-calling
-groundwork already in place.
-
+not a finished product with a version-1.0 stamp on it. Next up: messaging
+channels (chat with your agents from Telegram) and a sandboxed code tool.

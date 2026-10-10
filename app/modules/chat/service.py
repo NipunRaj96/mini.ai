@@ -62,6 +62,45 @@ async def list_messages(
     return list(result.all())
 
 
+async def branch_conversation(
+    db: AsyncSession, user_id: uuid.UUID, conversation_id: uuid.UUID, message_id: uuid.UUID
+) -> Conversation:
+    """New conversation holding everything up to and including the turn that
+    `message_id` belongs to. Raises ConversationNotFoundError for an unknown
+    message too, so a foreign id leaks nothing."""
+    source = await get_conversation(db, user_id, conversation_id)
+    messages = await list_messages(db, user_id, conversation_id)
+    index = next((i for i, m in enumerate(messages) if m.id == message_id), None)
+    if index is None:
+        raise ConversationNotFoundError(message_id)
+    group = messages[index].request_group_id
+    keep = [
+        m for i, m in enumerate(messages)
+        if i <= index or (group is not None and m.request_group_id == group)
+    ]
+
+    branch = Conversation(user_id=user_id, title=f"{source.title or 'Conversation'} (branch)")
+    db.add(branch)
+    await db.flush()
+    for m in keep:
+        db.add(
+            Message(
+                conversation_id=branch.id,
+                role=m.role,
+                content=m.content,
+                provider=m.provider,
+                model=m.model,
+                request_group_id=m.request_group_id,
+                flagged=m.flagged,
+                tool_trace=m.tool_trace,
+                # Keeps the original order, ties included.
+                created_at=m.created_at,
+            )
+        )
+    await db.flush()
+    return branch
+
+
 async def delete_conversation(
     db: AsyncSession, user_id: uuid.UUID, conversation_id: uuid.UUID
 ) -> None:
@@ -108,6 +147,68 @@ class ToolCallEvent:
     name: str
     arguments: dict
     target_index: int = -1
+    # Ours, not the provider's: provider ids can be empty or repeat across rounds.
+    call_id: str = ""
+    # Set when the call is paused until the user approves or denies it.
+    approval_id: str | None = None
+
+
+@dataclass
+class ToolResultEvent:
+    provider: Provider
+    model: str
+    call_id: str
+    status: str  # "ok" | "failed" | "denied" | "queued"
+    target_index: int = -1
+
+
+DECLINED_BY_USER = (
+    "The user declined this action, so it did not run and you have no result from it. "
+    "Don't retry it and don't guess what it would have returned. Answer only from what "
+    "you already know for sure, and say plainly that you couldn't check without it."
+)
+TOO_MANY_APPROVALS = (
+    "This action needs the user's approval, but several requests are already waiting "
+    "for them. It did not run; ask the user to answer those first."
+)
+DECLINED_UNATTENDED = (
+    "This action needs the user's approval, which isn't possible in an unattended run. "
+    "Continue without it and mention that it was skipped."
+)
+
+
+async def _run_tool_call(call, tool_ctx, emit) -> tuple[str, str, str]:
+    """(result fed back to the model, status, call_id). Emits the live tool_call
+    event first, pausing for approval when the tool requires it."""
+    call_id = uuid.uuid4().hex[:12]
+    offered = getattr(tool_ctx, "offered", None)
+    if offered is not None and call.name not in offered:
+        await emit(call_id, None)
+        return f"tool failed: unknown tool '{call.name}'", "failed", call_id
+    gated = call.name in getattr(tool_ctx, "needs_approval", ())
+    open_approval = getattr(tool_ctx, "open_approval", None)
+    await_approval = getattr(tool_ctx, "await_approval", None)
+    approval_id = uuid.uuid4().hex if gated and await_approval else None
+
+    if approval_id and open_approval and await open_approval(approval_id) is False:
+        await emit(call_id, None)
+        return TOO_MANY_APPROVALS, "denied", call_id
+    await emit(call_id, approval_id)
+
+    if tool_ctx is None:
+        return "tool failed: no tool context available", "failed", call_id
+    if gated and not await_approval:
+        defer = getattr(tool_ctx, "defer_approval", None)
+        if defer is not None:
+            return await defer(call.name, call.arguments), "queued", call_id
+        return DECLINED_UNATTENDED, "denied", call_id
+    if approval_id and not await await_approval(approval_id):
+        return DECLINED_BY_USER, "denied", call_id
+
+    from app.modules.chat.tools import execute_tool  # lazy: see import note above
+
+    result = await execute_tool(call.name, call.arguments, tool_ctx)
+    return result, ("failed" if result.startswith("tool failed") else "ok"), call_id
 
 
 def build_target_messages(
@@ -131,6 +232,21 @@ def build_target_messages(
 
 
 _DONE = object()
+FAILED_REPLY_PREFIX = "(request failed: "
+
+
+_STATUS_HINTS = {
+    400: "the provider rejected the request (the model may not support this kind of chat)",
+    401: "the provider rejected your API key",
+    402: "the provider says your account is out of credits",
+    403: "your API key isn't allowed to use this model",
+    404: "this model wasn't found -- it may have been retired, pick another one",
+    413: "the conversation is too long for this model",
+    429: "you've hit this provider's rate limit -- wait a moment or switch models",
+    500: "the provider had an internal error",
+    502: "the provider is temporarily unavailable",
+    503: "the provider is temporarily unavailable",
+}
 
 
 def _safe_error_message(exc: Exception) -> str:
@@ -141,8 +257,29 @@ def _safe_error_message(exc: Exception) -> str:
     (which then gets replayed as history to the next provider). Only ever
     expose a generic, non-identifying summary."""
     if isinstance(exc, httpx.HTTPStatusError):
-        return f"provider returned HTTP {exc.response.status_code}"
+        code = exc.response.status_code
+        return _STATUS_HINTS.get(code, f"the provider returned HTTP {code}")
+    if isinstance(exc, httpx.TimeoutException):
+        return "the provider took too long to respond"
+    if isinstance(exc, httpx.RequestError):
+        return "couldn't reach the provider"
     return f"{type(exc).__name__}"
+
+
+# Free tiers rate-limit per minute; a short wait usually clears it.
+RATE_LIMIT_RETRIES = 2
+_MAX_RETRY_WAIT_S = 30.0
+
+
+def _rate_limit_delay(exc: httpx.HTTPStatusError, attempt: int) -> float | None:
+    """Seconds to wait before retrying a 429, or None to give up."""
+    if exc.response.status_code != 429 or attempt >= RATE_LIMIT_RETRIES:
+        return None
+    try:
+        delay = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        delay = 2.0 * 3**attempt  # 2s, then 6s
+    return delay if delay <= _MAX_RETRY_WAIT_S else None
 
 
 # Hard cap on the tool-call loop below -- cost/safety, a model that always
@@ -151,6 +288,8 @@ def _safe_error_message(exc: Exception) -> str:
 # text answer (its tool_calls, if any, are ignored), so at most
 # MAX_TOOL_ROUNDS - 1 tool-executing rounds actually happen.
 MAX_TOOL_ROUNDS = 5
+# Per round: a model emitting dozens of calls at once is a runaway, not a plan.
+MAX_CALLS_PER_ROUND = 8
 
 
 async def _stream_target(
@@ -181,24 +320,35 @@ async def _stream_target(
     try:
         for round_num in range(MAX_TOOL_ROUNDS):
             last_chunk = None
-            async for chunk in target.adapter.stream_chat(history, target.model, tools=tools):
-                last_chunk = chunk
-                await queue.put((
-                    target_id,
-                    TargetChunk(
-                        provider=target.provider,
-                        model=target.model,
-                        delta=chunk.delta,
-                        finished=chunk.finished,
-                        input_tokens=chunk.input_tokens,
-                        output_tokens=chunk.output_tokens,
-                        target_index=target_index,
-                    ),
-                ))
+            for attempt in range(RATE_LIMIT_RETRIES + 1):
+                try:
+                    async for chunk in target.adapter.stream_chat(history, target.model, tools=tools):
+                        last_chunk = chunk
+                        await queue.put((
+                            target_id,
+                            TargetChunk(
+                                provider=target.provider,
+                                model=target.model,
+                                delta=chunk.delta,
+                                finished=chunk.finished,
+                                input_tokens=chunk.input_tokens,
+                                output_tokens=chunk.output_tokens,
+                                target_index=target_index,
+                            ),
+                        ))
+                    break
+                except httpx.HTTPStatusError as exc:
+                    delay = _rate_limit_delay(exc, attempt)
+                    # Only retry before anything was streamed this round; a retry
+                    # mid-answer would duplicate text the user already saw.
+                    if last_chunk is not None or delay is None:
+                        raise
+                    await asyncio.sleep(delay)
 
             tool_calls = last_chunk.tool_calls if last_chunk else None
             if not tool_calls:
                 return
+            tool_calls = tool_calls[:MAX_CALLS_PER_ROUND]
 
             if round_num == MAX_TOOL_ROUNDS - 1:
                 # Cap hit while the model is still requesting tools -- stop
@@ -218,22 +368,31 @@ async def _stream_target(
 
             history.append(ChatMessage(role="assistant", content="", tool_calls=tool_calls))
             for call in tool_calls:
+                async def emit(call_id, approval_id, _call=call):
+                    await queue.put((
+                        target_id,
+                        ToolCallEvent(
+                            provider=target.provider,
+                            model=target.model,
+                            name=_call.name,
+                            arguments=_call.arguments,
+                            target_index=target_index,
+                            call_id=call_id,
+                            approval_id=approval_id,
+                        ),
+                    ))
+
+                result, status, call_id = await _run_tool_call(call, tool_ctx, emit)
                 await queue.put((
                     target_id,
-                    ToolCallEvent(
+                    ToolResultEvent(
                         provider=target.provider,
                         model=target.model,
-                        name=call.name,
-                        arguments=call.arguments,
+                        call_id=call_id,
+                        status=status,
                         target_index=target_index,
                     ),
                 ))
-                if tool_ctx is None:
-                    result = "tool failed: no tool context available"
-                else:
-                    from app.modules.chat.tools import execute_tool  # lazy: see import note above
-
-                    result = await execute_tool(call.name, call.arguments, tool_ctx)
                 history.append(
                     ChatMessage(role="tool", content=result, tool_call_id=call.id)
                 )
@@ -253,6 +412,55 @@ async def _stream_target(
         await queue.put((target_id, _DONE))
 
 
+# Roughly 20k tokens of history. Resending an entire long conversation every
+# turn costs the user real money on their own key and overflows small models.
+HISTORY_CHAR_BUDGET = 80_000
+
+
+def _recent_window(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """Newest messages that fit the budget, always starting on a user turn."""
+    kept, used = [], 0
+    for message in reversed(messages):
+        used += len(message.content)
+        if used > HISTORY_CHAR_BUDGET and kept:
+            break
+        kept.append(message)
+    kept.reverse()
+    while kept and kept[0].role != "user":
+        kept.pop(0)
+    return kept
+
+
+async def run_once(
+    target: Target,
+    messages: list[ChatMessage],
+    tools: list[ToolDef] | None = None,
+    tool_ctx: "ToolContext | None" = None,
+) -> tuple[str, TargetChunk | None]:
+    """One unpersisted answer from one target, tool loop included. Returns
+    (text, last finished chunk for usage). Failures come back as text."""
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(_stream_target(0, target, messages, queue, tools, tool_ctx))
+    text, last, error = "", None, None
+    try:
+        while True:
+            _, item = await queue.get()
+            if item is _DONE:
+                break
+            if isinstance(item, TargetChunk):
+                if item.error:
+                    error = item.error
+                text += item.delta
+                if item.finished:
+                    last = item
+    finally:
+        if not task.done():
+            task.cancel()
+    if error and not text:
+        text = f"{FAILED_REPLY_PREFIX}{error})"
+    return text, last
+
+
 async def send_message(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -262,7 +470,7 @@ async def send_message(
     system_context: str | None = None,
     tools: list[ToolDef] | None = None,
     tool_ctx: "ToolContext | None" = None,
-) -> AsyncIterator[TargetChunk | ToolCallEvent]:
+) -> AsyncIterator[TargetChunk | ToolCallEvent | ToolResultEvent]:
     """Persists the user message, fans out to every target concurrently, persists each reply.
 
     Each target streams into a shared queue from its own task; chunks are yielded
@@ -287,12 +495,19 @@ async def send_message(
             request_group_id=group_id,
         )
     )
-    await db.flush()
+    # Commit now: a turn can stream for minutes (tool calls, approval waits), and
+    # an open transaction would pin one pooled connection for the whole time.
+    await db.commit()
 
     # system_context is per-request grounding (retrieval reruns every use_docs=True
     # call) -- prepended to the provider payload only, never persisted as a Message.
     # A target's own system_context overrides the shared one for that target only.
-    history_messages = [ChatMessage(role=m.role.value, content=m.content) for m in history]
+    # A failed reply is our own error note, not something the model said.
+    history_messages = _recent_window([
+        ChatMessage(role=m.role.value, content=m.content)
+        for m in history
+        if not (m.role == MessageRole.ASSISTANT and m.content.startswith(FAILED_REPLY_PREFIX))
+    ])
 
     queue: asyncio.Queue = asyncio.Queue()
     tasks = [
@@ -311,28 +526,45 @@ async def send_message(
 
     full_text: dict[int, str] = {id(t): "" for t in targets}
     errors: dict[int, str] = {}
+    traces: dict[int, list[dict]] = {id(t): [] for t in targets}
     remaining = len(targets)
 
-    while remaining > 0:
-        target_id, item = await queue.get()
-        if item is _DONE:
-            remaining -= 1
-            continue
-        if isinstance(item, ToolCallEvent):
+    try:
+        while remaining > 0:
+            target_id, item = await queue.get()
+            if item is _DONE:
+                remaining -= 1
+                continue
+            if isinstance(item, ToolCallEvent):
+                traces[target_id].append(
+                    {"call_id": item.call_id, "name": item.name, "arguments": item.arguments, "status": "running"}
+                )
+                yield item
+                continue
+            if isinstance(item, ToolResultEvent):
+                for entry in traces[target_id]:
+                    if entry["call_id"] == item.call_id:
+                        entry["status"] = item.status
+                yield item
+                continue
+            if item.error:
+                errors[target_id] = item.error
+            elif item.delta:
+                full_text[target_id] += item.delta
             yield item
-            continue
-        if item.error:
-            errors[target_id] = item.error
-        elif item.delta:
-            full_text[target_id] += item.delta
-        yield item
+    finally:
+        # A client that disconnects mid-stream (or mid-approval) must not leave
+        # targets running, and paying for tokens, in the background.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
 
     await asyncio.gather(*tasks)
 
     assistant_messages = []
     for t in targets:
         key = id(t)
-        text = full_text[key] or (f"(request failed: {errors[key]})" if key in errors else "")
+        text = full_text[key] or (f"{FAILED_REPLY_PREFIX}{errors[key]})" if key in errors else "")
         message = Message(
             conversation_id=conversation_id,
             role=MessageRole.ASSISTANT,
@@ -340,6 +572,9 @@ async def send_message(
             provider=t.provider,
             model=t.model,
             request_group_id=group_id,
+            tool_trace=[
+                {k: v for k, v in entry.items() if k != "call_id"} for entry in traces[key]
+            ] or None,
         )
         db.add(message)
         assistant_messages.append((t, message))

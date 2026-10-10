@@ -1,12 +1,31 @@
 import { useEffect, useState, type ChangeEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { Check } from 'lucide-react'
+import { McpServersSection } from '../components/settings/McpServersSection'
+import { SkillsSection } from '../components/settings/SkillsSection'
+import {
+  bannerClasses,
+  deleteButtonClasses,
+  fieldLabelClasses,
+  inputClasses,
+  textButtonClasses,
+} from '../components/settings/styles'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Pill } from '../components/ui/Pill'
 import { ApiError } from '../lib/api'
 import { PROVIDER_LABELS } from '../lib/chat'
-import { addKey, deleteKey, listKeys, setKeyActive, type ApiKey, type Provider } from '../lib/keys'
-import { addMcpServer, deleteMcpServer, listMcpServers, updateMcpServer, type McpServer } from '../lib/mcpServers'
+import {
+  addKey,
+  checkKey,
+  checkSavedKey,
+  deleteKey,
+  listKeys,
+  setKeyActive,
+  type ApiKey,
+  type KeyCheck,
+  type Provider,
+} from '../lib/keys'
 import {
   addMemory,
   deleteMemory,
@@ -19,24 +38,48 @@ import { getUsageEvents, getUsageSummary, type UsageEvent, type UsageSummary } f
 
 const PROVIDERS = Object.keys(PROVIDER_LABELS) as Provider[]
 
-const inputClasses =
-  'w-full rounded-sm bg-input border border-rail-border px-3 py-2 font-body text-sm text-on-surface ' +
-  'focus-visible:border-[#383b45] transition'
+const KEY_PAGES: Record<Provider, string> = {
+  groq: 'https://console.groq.com/keys',
+  google_ai_studio: 'https://aistudio.google.com/apikey',
+  openai: 'https://platform.openai.com/api-keys',
+  anthropic: 'https://console.anthropic.com/settings/keys',
+  openrouter: 'https://openrouter.ai/keys',
+  huggingface: 'https://huggingface.co/settings/tokens',
+  tavily: 'https://app.tavily.com',
+}
 
 function formatUsd(value: number | null): string {
   if (value === null) return '—'
   return `$${value.toFixed(4)}`
 }
 
+function describeWorkingKey(check: KeyCheck): string {
+  if (check.model_count === null) return 'Key works'
+  return `Key works — ${check.model_count} model${check.model_count === 1 ? '' : 's'} available`
+}
+
+async function runKeyCheck(request: () => Promise<KeyCheck>): Promise<KeyCheck> {
+  try {
+    return await request()
+  } catch (err) {
+    return { ok: false, model_count: null, error: err instanceof ApiError ? err.message : "Couldn't check the key right now." }
+  }
+}
+
 function KeysSection() {
   const [keys, setKeys] = useState<ApiKey[] | null>(null)
   const [listError, setListError] = useState<string | null>(null)
-  const [formOpen, setFormOpen] = useState(false)
+  // The onboarding card links here with ?add=key; open the form straight away.
+  const [formOpen, setFormOpen] = useState(() => new URLSearchParams(window.location.search).get('add') === 'key')
   const [provider, setProvider] = useState<Provider>(PROVIDERS[0])
   const [label, setLabel] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [savedNote, setSavedNote] = useState<string | null>(null)
+  const [rowChecks, setRowChecks] = useState<Partial<Record<string, 'pending' | KeyCheck>>>({})
 
   useEffect(() => {
     listKeys()
@@ -66,14 +109,26 @@ function KeysSection() {
     setKeys((prev) => (prev ?? []).filter((k) => k.id !== key.id))
   }
 
-  async function handleAdd() {
+  async function handleTest(key: ApiKey) {
+    setRowChecks((prev) => ({ ...prev, [key.id]: 'pending' }))
+    const check = await runKeyCheck(() => checkSavedKey(key.id))
+    setRowChecks((prev) => ({ ...prev, [key.id]: check }))
+    // Success fades on its own; a failure stays until the next test so it can be read.
+    if (check.ok) {
+      setTimeout(() => setRowChecks((prev) => (prev[key.id] === check ? { ...prev, [key.id]: undefined } : prev)), 4000)
+    }
+  }
+
+  async function save(note: string | null) {
     setSaving(true)
     setSaveError(null)
     try {
       const created = await addKey(provider, label, apiKey)
       setKeys((prev) => [...(prev ?? []), created])
+      setSavedNote(note ? `${note}. Saved “${created.label}”.` : `Saved “${created.label}”.`)
       setLabel('')
       setApiKey('')
+      setCheckError(null)
       setFormOpen(false)
     } catch (err) {
       setSaveError(err instanceof ApiError ? err.message : 'Failed to add key. Please try again.')
@@ -82,34 +137,75 @@ function KeysSection() {
     }
   }
 
+  async function handleSave() {
+    setSaveError(null)
+    setCheckError(null)
+    setSavedNote(null)
+    setChecking(true)
+    const check = await runKeyCheck(() => checkKey(provider, apiKey))
+    setChecking(false)
+    if (!check.ok) {
+      setCheckError(check.error ?? "This key didn't work.")
+      return
+    }
+    await save(describeWorkingKey(check))
+  }
+
   return (
     <section>
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-display text-[15px] font-medium text-on-surface">Provider Keys</h2>
-        <Button variant="secondary" onClick={() => setFormOpen((v) => !v)}>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setFormOpen((v) => !v)
+            setSavedNote(null)
+          }}
+        >
           + Add Key
         </Button>
       </div>
+      {keys?.length === 0 && (
+        <p className="-mt-1 mb-3 font-body text-xs text-on-surface-low">Groq and Google AI Studio both have free tiers.</p>
+      )}
 
       {listError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
+        <p role="alert" className={bannerClasses}>
           {listError}
         </p>
       )}
 
+      {savedNote && (
+        <p role="status" className="mb-3 flex items-center gap-1.5 font-body text-xs text-on-surface">
+          <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          {savedNote}
+          {keys?.length === 1 && (
+            <Link to="/" className="ml-1 font-medium text-on-surface underline underline-offset-2">
+              Start chatting →
+            </Link>
+          )}
+        </p>
+      )}
+
       {formOpen && (
-        <div className="mb-4 flex flex-col gap-3 rounded-lg border border-rail-border/70 bg-surface p-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (apiKey) void handleSave()
+          }}
+          className="mb-4 flex flex-col gap-3 rounded-lg border border-rail-border/70 bg-surface p-4"
+        >
           <div>
-            <label
-              htmlFor="key-provider"
-              className="mb-1.5 block font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid"
-            >
+            <label htmlFor="key-provider" className={fieldLabelClasses}>
               Provider
             </label>
             <select
               id="key-provider"
               value={provider}
-              onChange={(e) => setProvider(e.target.value as Provider)}
+              onChange={(e) => {
+                setProvider(e.target.value as Provider)
+                setCheckError(null)
+              }}
               className={inputClasses}
             >
               {PROVIDERS.map((p) => (
@@ -119,19 +215,54 @@ function KeysSection() {
               ))}
             </select>
           </div>
-          <Input label="Label" value={label} onChange={(e) => setLabel(e.target.value)} />
-          <Input label="API Key" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+          <Input label="Label" placeholder="Optional — e.g. Work" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <div>
+            <Input
+              label="API Key"
+              type="password"
+              autoFocus
+              value={apiKey}
+              error={checkError ?? undefined}
+              onChange={(e) => {
+                setApiKey(e.target.value)
+                setCheckError(null)
+              }}
+            />
+            <a
+              href={KEY_PAGES[provider]}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-1.5 inline-block rounded-sm font-body text-xs text-on-surface-mid underline underline-offset-2 hover:text-on-surface"
+            >
+              Get a {PROVIDER_LABELS[provider]} key<span className="sr-only"> (opens in a new tab)</span>
+            </a>
+            {checkError && (
+              <button
+                type="button"
+                onClick={() => void save(null)}
+                disabled={saving}
+                className={`mt-1.5 block ${textButtonClasses}`}
+              >
+                Save anyway
+              </button>
+            )}
+          </div>
           {saveError && (
             <p role="alert" className="font-body text-xs text-error">
               {saveError}
             </p>
           )}
-          <div>
-            <Button onClick={() => void handleAdd()} disabled={!label || !apiKey} loading={saving}>
-              Add
+          <div className="flex items-center gap-3">
+            <Button type="submit" disabled={!apiKey} loading={checking || saving}>
+              Save
             </Button>
+            {checking && (
+              <p role="status" className="font-body text-xs text-on-surface-mid">
+                Checking your key…
+              </p>
+            )}
           </div>
-        </div>
+        </form>
       )}
 
       {keys === null ? (
@@ -140,166 +271,55 @@ function KeysSection() {
         <p className="font-body text-sm text-on-surface-mid">No provider keys yet.</p>
       ) : (
         <ul className="flex flex-col gap-2">
-          {keys.map((k) => (
-            <li
-              key={k.id}
-              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-rail-border/70 bg-surface px-4 py-3"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="shrink-0 font-display text-sm font-medium text-on-surface">{PROVIDER_LABELS[k.provider]}</span>
-                <span className="min-w-0 truncate font-body text-xs text-on-surface-mid">{k.label}</span>
-                <span className="shrink-0 font-mono text-xs text-on-surface-low">{k.masked_key}</span>
-                <Pill live={k.is_active} className="shrink-0">{k.is_active ? 'Active' : 'Inactive'}</Pill>
-              </div>
-              <div className="flex shrink-0 items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void handleToggle(k)}
-                  className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid transition-colors duration-150 hover:text-on-surface"
-                >
-                  {k.is_active ? 'Deactivate' : 'Activate'}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${k.label}`}
-                  onClick={() => void handleDelete(k)}
-                  className="rounded-sm px-1.5 py-1 font-body text-on-surface-low transition-colors duration-150 hover:text-error"
-                >
-                  ×
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  )
-}
-
-function McpServersSection() {
-  const [servers, setServers] = useState<McpServer[] | null>(null)
-  const [listError, setListError] = useState<string | null>(null)
-  const [formOpen, setFormOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [connectionUrl, setConnectionUrl] = useState('')
-  const [token, setToken] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
-
-  useEffect(() => {
-    listMcpServers()
-      .then(setServers)
-      .catch(() => setServers([]))
-  }, [])
-
-  async function handleToggle(server: McpServer) {
-    setListError(null)
-    try {
-      const updated = await updateMcpServer(server.id, { is_active: !server.is_active })
-      setServers((prev) => (prev ?? []).map((s) => (s.id === server.id ? updated : s)))
-    } catch (err) {
-      setListError(err instanceof ApiError ? err.message : 'Failed to update server. Please try again.')
-    }
-  }
-
-  async function handleDelete(server: McpServer) {
-    if (!window.confirm(`Delete "${server.name}"? This can't be undone.`)) return
-    setListError(null)
-    try {
-      await deleteMcpServer(server.id)
-    } catch (err) {
-      setListError(err instanceof ApiError ? err.message : 'Failed to delete server. Please try again.')
-      return
-    }
-    setServers((prev) => (prev ?? []).filter((s) => s.id !== server.id))
-  }
-
-  async function handleAdd() {
-    setSaving(true)
-    setSaveError(null)
-    try {
-      const created = await addMcpServer(name, connectionUrl, token || undefined)
-      setServers((prev) => [...(prev ?? []), created])
-      setName('')
-      setConnectionUrl('')
-      setToken('')
-      setFormOpen(false)
-    } catch (err) {
-      setSaveError(err instanceof ApiError ? err.message : 'Failed to add server. Please try again.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <section>
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-display text-[15px] font-medium text-on-surface">MCP Servers</h2>
-        <Button variant="secondary" onClick={() => setFormOpen((v) => !v)}>
-          + Add MCP Server
-        </Button>
-      </div>
-
-      {listError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
-          {listError}
-        </p>
-      )}
-
-      {formOpen && (
-        <div className="mb-4 flex flex-col gap-3 rounded-lg border border-rail-border/70 bg-surface p-4">
-          <Input label="Name" value={name} onChange={(e) => setName(e.target.value)} />
-          <Input label="Connection URL" value={connectionUrl} onChange={(e) => setConnectionUrl(e.target.value)} />
-          <Input label="Token (optional)" type="password" value={token} onChange={(e) => setToken(e.target.value)} />
-          {saveError && (
-            <p role="alert" className="font-body text-xs text-error">
-              {saveError}
-            </p>
-          )}
-          <div>
-            <Button onClick={() => void handleAdd()} disabled={!name || !connectionUrl} loading={saving}>
-              Add
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {servers === null ? (
-        <p className="font-body text-sm text-on-surface-mid">Loading…</p>
-      ) : servers.length === 0 ? (
-        <p className="font-body text-sm text-on-surface-mid">No MCP servers yet.</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {servers.map((s) => (
-            <li
-              key={s.id}
-              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-rail-border/70 bg-surface px-4 py-3"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="min-w-0 shrink truncate font-display text-sm font-medium text-on-surface">{s.name}</span>
-                <span className="min-w-0 shrink truncate font-mono text-xs text-on-surface-mid">{s.connection_url}</span>
-                <span className="shrink-0 font-body text-xs text-on-surface-low">{s.has_token ? 'Token set' : 'No token'}</span>
-                <Pill live={s.is_active} className="shrink-0">{s.is_active ? 'Active' : 'Inactive'}</Pill>
-              </div>
-              <div className="flex shrink-0 items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => void handleToggle(s)}
-                  className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid transition-colors duration-150 hover:text-on-surface"
-                >
-                  {s.is_active ? 'Deactivate' : 'Activate'}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${s.name}`}
-                  onClick={() => void handleDelete(s)}
-                  className="rounded-sm px-1.5 py-1 font-body text-on-surface-low transition-colors duration-150 hover:text-error"
-                >
-                  ×
-                </button>
-              </div>
-            </li>
-          ))}
+          {keys.map((k) => {
+            const check = rowChecks[k.id]
+            return (
+              <li
+                key={k.id}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-rail-border/70 bg-surface px-4 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="shrink-0 font-display text-sm font-medium text-on-surface">{PROVIDER_LABELS[k.provider]}</span>
+                  <span className="min-w-0 truncate font-body text-xs text-on-surface-mid">{k.label}</span>
+                  <span className="shrink-0 font-mono text-xs text-on-surface-low">{k.masked_key}</span>
+                  <Pill live={k.is_active} className="shrink-0">{k.is_active ? 'Active' : 'Inactive'}</Pill>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label={`Test ${k.label}`}
+                    disabled={check === 'pending'}
+                    onClick={() => void handleTest(k)}
+                    className={textButtonClasses}
+                  >
+                    {check === 'pending' ? 'Testing…' : 'Test'}
+                  </button>
+                  <button type="button" onClick={() => void handleToggle(k)} className={textButtonClasses}>
+                    {k.is_active ? 'Deactivate' : 'Activate'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${k.label}`}
+                    onClick={() => void handleDelete(k)}
+                    className={deleteButtonClasses}
+                  >
+                    ×
+                  </button>
+                </div>
+                {check && check !== 'pending' &&
+                  (check.ok ? (
+                    <p role="status" className="flex basis-full items-center gap-1.5 font-body text-xs text-on-surface">
+                      <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                      {describeWorkingKey(check)}
+                    </p>
+                  ) : (
+                    <p role="alert" className="basis-full font-body text-xs text-error">
+                      This key didn't work: {check.error ?? 'no details from the provider.'}
+                    </p>
+                  ))}
+              </li>
+            )
+          })}
         </ul>
       )}
     </section>
@@ -326,7 +346,7 @@ function UsageSection() {
       <h2 className="mb-3 font-display text-[15px] font-medium text-on-surface">Usage</h2>
 
       {summaryError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
+        <p role="alert" className={bannerClasses}>
           {summaryError}
         </p>
       )}
@@ -382,7 +402,7 @@ function UsageSection() {
       )}
 
       {eventsError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
+        <p role="alert" className={bannerClasses}>
           {eventsError}
         </p>
       )}
@@ -492,7 +512,7 @@ function MemorySection() {
       </p>
 
       {settingsError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
+        <p role="alert" className={bannerClasses}>
           {settingsError}
         </p>
       )}
@@ -503,7 +523,7 @@ function MemorySection() {
       </label>
 
       {listError && (
-        <p role="alert" className="mb-3 rounded-sm bg-error-container px-3 py-2 font-body text-sm text-error">
+        <p role="alert" className={bannerClasses}>
           {listError}
         </p>
       )}
@@ -543,7 +563,7 @@ function MemorySection() {
                 type="button"
                 aria-label={`Delete memory: ${m.content}`}
                 onClick={() => void handleDelete(m)}
-                className="shrink-0 rounded-sm px-1.5 py-1 font-body text-on-surface-low transition-colors duration-150 hover:text-error"
+                className={deleteButtonClasses}
               >
                 ×
               </button>
@@ -571,6 +591,7 @@ export function Settings() {
         <div className="flex flex-col gap-[var(--space-xl)]">
           <KeysSection />
           <McpServersSection />
+          <SkillsSection />
           <MemorySection />
           <UsageSection />
         </div>

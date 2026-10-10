@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.db.base import Base
+from app.modules.actions import models as actions_models  # noqa: F401
 from app.modules.agents import models as agents_models  # noqa: F401
 from app.modules.auth import models as auth_models  # noqa: F401
 from app.modules.chat import models as chat_models  # noqa: F401
@@ -14,6 +15,8 @@ from app.modules.docs import models as docs_models  # noqa: F401
 from app.modules.keys import models as keys_models  # noqa: F401
 from app.modules.mcp_servers import models as mcp_servers_models  # noqa: F401
 from app.modules.memory import models as memory_models  # noqa: F401
+from app.modules.routines import models as routines_models  # noqa: F401
+from app.modules.skills import models as skills_models  # noqa: F401
 from app.modules.usage import models as usage_models  # noqa: F401
 
 config = context.config

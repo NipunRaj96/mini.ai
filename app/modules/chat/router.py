@@ -8,28 +8,32 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from app.core.config import get_settings
 from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.modules.agents.guardrails import check_input, check_output
-from app.modules.agents.models import OutputFormat
 from app.modules.agents.schemas import AgentResponse
 from app.modules.agents.service import AgentNotFoundError, get_agent
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
+from app.modules.chat.approvals import submit_decision
 from app.modules.chat.deep_research import _ask_judge
 from app.modules.chat.models import Message, MessageRole
 from app.modules.chat.schemas import (
     AgentTarget,
+    ApprovalDecision,
+    BranchRequest,
     ConversationSummary,
     CreateConversationResponse,
     MessageResponse,
     SendMessageRequest,
+    TargetSpec,
 )
 from app.modules.chat.service import (
     ConversationNotFoundError,
     Target,
     ToolCallEvent,
+    ToolResultEvent,
+    branch_conversation,
     build_target_messages,
     create_conversation,
     delete_conversation,
@@ -39,110 +43,22 @@ from app.modules.chat.service import (
     send_message,
 )
 from app.modules.chat.title_gen import apply_generated_title
-from app.modules.chat.tools import (
-    DEEP_RESEARCH_TOOL,
-    SEARCH_DOCS_TOOL,
-    WEB_SEARCH_TOOL,
-    ToolContext,
+from app.modules.chat.turn import (
+    DEFAULT_STYLE_PROMPT,
+    TurnError,
+    TurnPlan,
+    build_agent_context,
+    build_targets,
+    plan_turn,
+    record_turn_usage,
 )
-from app.modules.docs.embedder import FastEmbedEmbedder
-from app.modules.docs.models import Document
 from app.modules.keys.models import Provider, ProviderKey
-from app.modules.keys.service import get_active_key_for_provider, get_active_key_row_for_provider
 from app.modules.memory.service import extract_and_save_memories, get_memory_context_block
-from app.modules.providers.base import ChatMessage, ToolDef
-from app.modules.providers.registry import build_provider
-from app.modules.usage.service import record_usage
+from app.modules.providers.base import ChatMessage
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
-# module-level singleton -- FastEmbedEmbedder() loads an ONNX model in
-# __init__, so building one per request would reload it on every use_docs=True
-# message. Swap for DI if per-request embedder config is ever needed.
-_docs_embedder: FastEmbedEmbedder | None = None
-
-
-def _get_docs_embedder() -> FastEmbedEmbedder:
-    global _docs_embedder
-    if _docs_embedder is None:
-        _docs_embedder = FastEmbedEmbedder()
-    return _docs_embedder
-
-
-def _format_source_citation(document: Document, page_number: int | None) -> str:
-    if document.source_url:
-        return f"[source: {document.source_url}]"
-    source = f"[source: {document.filename}"
-    source += f", page {page_number}]" if page_number else "]"
-    return source
-
-
-async def _resolve_tavily(db: AsyncSession, user_id: uuid.UUID) -> tuple[str, bool]:
-    """(api_key, used_system_key). User's own Tavily key wins; else the system key --
-    Tavily BYOK is optional, unlike chat-provider keys which stay strictly BYOK."""
-    own_key = await get_active_key_for_provider(db, user_id, Provider.TAVILY)
-    if own_key:
-        return own_key, False
-    return get_settings().miniai_system_tavily_api_key, True
-
-
-async def _record_tavily_usage(
-    db: AsyncSession, user_id: uuid.UUID, used_system_key: bool, latency_ms: int
-) -> None:
-    key_row = None if used_system_key else await get_active_key_row_for_provider(
-        db, user_id, Provider.TAVILY
-    )
-    # message_id stays None: one search feeds context to potentially several
-    # targets (or a whole deep-research loop), so there's no single assistant
-    # message this event is "the cost of" the way a chat completion has one.
-    await record_usage(
-        db,
-        user_id,
-        key_row.id if key_row else None,
-        Provider.TAVILY,
-        "tavily-search",
-        0,
-        0,
-        latency_ms,
-        used_system_key=used_system_key,
-    )
-
-
-def _build_agent_context(agent) -> str:
-    """Role/goal + an output-format instruction block. STRICT_JSON has no native
-    schema-enforcement param on LLMProvider/Google/Groq adapters today (checked
-    base.py + both adapters) -- schema is text-embedded as a fallback, not
-    natively enforced. Follow-up: wire real structured-output support."""
-    parts = [f"You are acting as: {agent.role}", f"Your primary goal: {agent.primary_goal}"]
-    if agent.output_format == OutputFormat.STRUCTURED_MARKDOWN:
-        parts.append(
-            "Format your response as structured markdown with clear headings and bullet points."
-        )
-    elif agent.output_format == OutputFormat.EXECUTIVE_BRIEF:
-        parts.append(
-            "Format your response as an executive brief: a short summary paragraph "
-            "followed by key takeaways as bullet points."
-        )
-    elif agent.output_format == OutputFormat.STRICT_JSON:
-        if agent.json_schema:
-            parts.append(
-                "Output ONLY valid JSON matching this schema, with no other text, no "
-                f"markdown fences, no explanation:\n{json.dumps(agent.json_schema)}"
-            )
-        else:
-            parts.append("Output ONLY valid JSON, with no other text, no markdown fences.")
-    elif agent.output_format == OutputFormat.CUSTOM and agent.output_instructions:
-        parts.append(agent.output_instructions)
-    return "\n\n".join(parts)
-
-
-_DEFAULT_STYLE_PROMPT = (
-    "You are mini.ai, a direct and helpful assistant. Write naturally and "
-    "conversationally. Use markdown formatting where it genuinely helps clarity "
-    "-- headings, bullet lists, bold, code blocks -- but don't force structure "
-    "onto a short or casual answer. Be concise by default; go deeper only when "
-    "the question calls for it."
-)
+_DEFAULT_STYLE_PROMPT = DEFAULT_STYLE_PROMPT
 
 
 async def _zero_cost_refusal(
@@ -202,6 +118,56 @@ async def _flag_if_violates(
             message.flagged = True
 
 
+async def _is_empty(db: AsyncSession, conversation_id: uuid.UUID) -> bool:
+    return not await db.scalar(
+        select(select(Message.id).where(Message.conversation_id == conversation_id).exists())
+    )
+
+
+def _target_error_sse(chunk) -> dict:
+    return {
+        "event": "target_error",
+        "data": json.dumps(
+            {"provider": chunk.provider.value, "model": chunk.model, "message": chunk.error}
+        ),
+    }
+
+
+def _tool_event_sse(chunk) -> dict | None:
+    if isinstance(chunk, ToolCallEvent):
+        return {
+            "event": "tool_call",
+            "data": json.dumps(
+                {
+                    "provider": chunk.provider.value,
+                    "model": chunk.model,
+                    "call_id": chunk.call_id,
+                    "name": chunk.name,
+                    "arguments": chunk.arguments,
+                    "approval_id": chunk.approval_id,
+                }
+            ),
+        }
+    if isinstance(chunk, ToolResultEvent):
+        return {
+            "event": "tool_result",
+            "data": json.dumps({"call_id": chunk.call_id, "status": chunk.status}),
+        }
+    return None
+
+
+@router.post("/approvals/{approval_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("60/minute")
+async def decide_approval_endpoint(
+    request: Request,
+    approval_id: str,
+    body: ApprovalDecision,
+    user: User = Depends(get_current_user),
+):
+    if not await submit_decision(user.id, approval_id, body.approved):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No pending approval with this id")
+
+
 @router.post(
     "/conversations", response_model=CreateConversationResponse, status_code=status.HTTP_201_CREATED
 )
@@ -227,9 +193,33 @@ async def list_messages_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     try:
-        return await list_messages(db, user.id, conversation_id)
+        conversation = await get_conversation(db, user.id, conversation_id)
+        messages = await list_messages(db, user.id, conversation_id)
     except ConversationNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found") from exc
+    if conversation.has_unread:
+        conversation.has_unread = False
+        await db.commit()
+    return messages
+
+
+@router.post(
+    "/conversations/{conversation_id}/branch",
+    response_model=CreateConversationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def branch_conversation_endpoint(
+    conversation_id: uuid.UUID,
+    body: BranchRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        branch = await branch_conversation(db, user.id, conversation_id, body.message_id)
+    except ConversationNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation or message not found") from exc
+    await db.commit()
+    return branch
 
 
 @router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -265,10 +255,9 @@ async def send_message_endpoint(
             status.HTTP_400_BAD_REQUEST, "Set either agent_id or agent_targets, not both"
         )
 
-    # targets defaults to [] now that agent_targets can supply its own
-    # provider/model -- but every OTHER path (plain raw fan-out, singular
-    # agent_id) still needs at least one target to know what to call.
-    if not body.agent_targets and not body.targets:
+    # agent_targets and a bound agent_id can supply their own model; a plain
+    # raw chat still needs at least one target to know what to call.
+    if not body.agent_targets and not body.targets and body.agent_id is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "targets must include at least one entry")
 
     # synthesize (judge/consensus) only makes sense across tagged agents --
@@ -294,99 +283,62 @@ async def send_message_endpoint(
         if refusal is not None:
             return await _zero_cost_refusal(db, conversation_id, body.content, refusal)
 
+    specs = list(body.targets)
+    if not specs:
+        if agent.default_provider is None or not agent.default_model:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"{agent.name} has no default model -- pick one or set it in the Agent Console",
+            )
+        specs = [TargetSpec(provider=agent.default_provider, model=agent.default_model)]
+
     # An agent's allowed_tools is authoritative over the caller's own flags --
     # a caller can't grant an agent tools it wasn't configured with. Rejecting
     # (400) rather than silently dropping the flag, so a caller who thinks
-    # they turned on grounding finds out immediately instead of trusting an
-    # answer that never used it.
+    # they turned on grounding finds out immediately.
     if agent is not None:
         if body.use_docs and "docs" not in agent.allowed_tools:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Agent does not allow 'docs'")
         if body.use_web_search and "web_search" not in agent.allowed_tools:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Agent does not allow 'web_search'")
-        if body.use_deep_research:
+        if body.use_deep_research and "deep_research" not in agent.allowed_tools:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, "Agent invocation does not support use_deep_research"
             )
         use_docs = "docs" in agent.allowed_tools
         use_web_search = "web_search" in agent.allowed_tools
-        use_deep_research = False
+        use_deep_research = "deep_research" in agent.allowed_tools and not use_web_search
     else:
         use_docs = body.use_docs
         use_web_search = body.use_web_search
         use_deep_research = body.use_deep_research
 
-    # Unlike use_docs+use_web_search (additive, each appends its own grounding
-    # block), deep research IS repeated web search -- both true is ambiguous.
+    # Deep research IS repeated web search -- offering both is ambiguous.
     if use_deep_research and use_web_search:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "use_deep_research and use_web_search are mutually exclusive",
         )
 
-    # Fail fast: resolve every target's key BEFORE touching send_message, so a
-    # missing key never leaves a user message persisted with zero replies.
-    key_rows = []
-    for spec in body.targets:
-        key_row = await get_active_key_row_for_provider(db, user.id, spec.provider)
-        if key_row is None:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, f"No active key for provider {spec.provider.value}"
-            )
-        key_rows.append(key_row)
-
-    targets = []
-    for spec, key_row in zip(body.targets, key_rows, strict=True):
-        api_key = await get_active_key_for_provider(db, user.id, spec.provider)
-        adapter = build_provider(spec.provider, api_key)
-        targets.append(Target(provider=spec.provider, model=spec.model, adapter=adapter))
-
-    context_parts = [_build_agent_context(agent)] if agent is not None else [_DEFAULT_STYLE_PROMPT]
-    if user.memory_enabled:
-        memory_block = await get_memory_context_block(db, user.id)
-        if memory_block is not None:
-            context_parts.insert(0, memory_block)
-    system_context = "\n\n".join(context_parts) if context_parts else None
-
-    # use_docs/use_web_search/use_deep_research (or, for an agent invocation,
-    # its allowed_tools) no longer pre-run retrieval and stuff the results into
-    # the system prompt -- they gate which tools are *available*, and the model
-    # itself decides whether a given message actually needs one. use_docs is
-    # additive with either of the other two; use_deep_research/use_web_search
-    # stay mutually exclusive (validated above) so both are never offered together.
-    available_tools: list[ToolDef] = []
-    if use_docs:
-        available_tools.append(SEARCH_DOCS_TOOL)
-    if use_web_search:
-        available_tools.append(WEB_SEARCH_TOOL)
-    if use_deep_research:
-        available_tools.append(DEEP_RESEARCH_TOOL)
-
-    tool_ctx: ToolContext | None = None
-    if available_tools:
-        tavily_key = None
-        record_tavily_usage = None
-        if use_web_search or use_deep_research:
-            tavily_key, used_system_tavily_key = await _resolve_tavily(db, user.id)
-
-            async def record_tavily_usage(latency_ms: int, _used_system=used_system_tavily_key) -> None:
-                await _record_tavily_usage(db, user.id, _used_system, latency_ms)
-
-        tool_ctx = ToolContext(
-            db=db,
-            user_id=user.id,
-            embedder=_get_docs_embedder(),
-            format_citation=_format_source_citation,
-            tavily_key=tavily_key,
-            record_tavily_usage=record_tavily_usage,
-            # `or None`: an empty selection means "nothing checked" -- unscoped,
-            # not zero docs (hybrid_search treats [] as a real filter -- see its
-            # docstring -- so it must never see [] for "no scoping requested").
-            document_ids=body.document_ids or None,
-            judge_target=targets[0] if targets else None,
+    try:
+        plan = await plan_turn(
+            db,
+            user,
+            content=body.content,
+            specs=specs,
+            agent=agent,
+            use_docs=use_docs,
+            use_web_search=use_web_search,
+            use_deep_research=use_deep_research,
+            use_mcp=body.use_mcp,
+            use_agents=body.use_agents,
+            document_ids=body.document_ids,
         )
+    except TurnError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from exc
+    targets = plan.targets
 
-    is_first_message = len(await list_messages(db, user.id, conversation_id)) == 0
+    is_first_message = await _is_empty(db, conversation_id)
 
     async def event_stream():
         start = time.monotonic()
@@ -400,16 +352,16 @@ async def send_message_endpoint(
             conversation_id,
             body.content,
             targets,
-            system_context=system_context,
-            tools=available_tools or None,
-            tool_ctx=tool_ctx,
+            system_context=plan.system_context,
+            tools=plan.tools,
+            tool_ctx=plan.tool_ctx,
         ):
-            if isinstance(chunk, ToolCallEvent):
-                yield {
-                    "event": "tool_call",
-                    "data": json.dumps({"name": chunk.name, "arguments": chunk.arguments}),
-                }
+            tool_event = _tool_event_sse(chunk)
+            if tool_event is not None:
+                yield tool_event
                 continue
+            if chunk.error:
+                yield _target_error_sse(chunk)
             if chunk.delta:
                 full_text[chunk.target_index] = full_text.get(chunk.target_index, "") + chunk.delta
                 yield {
@@ -422,19 +374,7 @@ async def send_message_endpoint(
                 last_chunks[chunk.target_index] = chunk
 
         latency_ms = int((time.monotonic() - start) * 1000)
-        for i, (target, key_row) in enumerate(zip(targets, key_rows, strict=True)):
-            final_chunk = last_chunks.get(i)
-            await record_usage(
-                db,
-                user.id,
-                key_row.id,
-                target.provider,
-                target.model,
-                (final_chunk.input_tokens or 0) if final_chunk else 0,
-                (final_chunk.output_tokens or 0) if final_chunk else 0,
-                latency_ms,
-                message_id=target.message_id,
-            )
+        await record_turn_usage(db, user.id, plan, last_chunks, latency_ms)
 
         if agent is not None:
             for i, target in enumerate(targets):
@@ -450,15 +390,20 @@ async def send_message_endpoint(
         await db.commit()
 
         if is_first_message:
-            background_tasks.add_task(apply_generated_title, conversation_id, body.content)
+            background_tasks.add_task(apply_generated_title, conversation_id, body.content, user.id)
 
         # raw/single flow only -- multi-agent fan-out is out of scope
         # for MVP auto-extraction (an agent's own persona answering isn't really
         # "the user's own conversation" in the same sense, and it'd need its own
         # dedup-across-targets story). Add there if it proves worth the scope.
-        if user.memory_enabled and body.agent_id is None:
+        if user.memory_enabled:
             background_tasks.add_task(
-                extract_and_save_memories, user.id, body.content, list(full_text.values()), targets[0]
+                extract_and_save_memories,
+                user.id,
+                body.content,
+                list(full_text.values()),
+                targets[0],
+                agent.id if agent is not None else None,
             )
 
         yield {"event": "done", "data": json.dumps({"conversation_id": str(conversation_id)})}
@@ -546,6 +491,15 @@ async def _send_multi_agent_message(
             agent = await get_agent(db, user.id, agent_target.agent_id)
         except AgentNotFoundError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found") from exc
+        if agent_target.provider is None or not agent_target.model:
+            if agent.default_provider is None or not agent.default_model:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"{agent.name} has no default model -- pick one or set it in the Agent Console",
+                )
+            agent_target = agent_target.model_copy(
+                update={"provider": agent.default_provider, "model": agent.default_model}
+            )
         tagged.append((agent_target, agent))
 
     survivors: list[tuple[AgentTarget, AgentResponse]] = []
@@ -564,47 +518,22 @@ async def _send_multi_agent_message(
     if not survivors and not leftover_specs:
         return await _zero_cost_refusal(db, conversation_id, body.content, refusal_text)
 
-    # Fail fast: resolve keys only for the specs that will actually be used.
-    # AgentTarget and TargetSpec both carry .provider/.model, so both kinds of
-    # spec can be walked the same way here.
+    # AgentTarget and TargetSpec both carry .provider/.model.
     specs_needed = [at for at, _ in survivors] + leftover_specs
-    key_rows = []
-    for spec in specs_needed:
-        key_row = await get_active_key_row_for_provider(db, user.id, spec.provider)
-        if key_row is None:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, f"No active key for provider {spec.provider.value}"
-            )
-        key_rows.append(key_row)
-
-    targets: list[Target] = []
-    labels: list[str] = []
-    agent_by_index: dict[int, AgentResponse] = {}
-    for agent_target, agent in survivors:
-        api_key = await get_active_key_for_provider(db, user.id, agent_target.provider)
-        adapter = build_provider(agent_target.provider, api_key)
-        agent_by_index[len(targets)] = agent
-        targets.append(
-            Target(
-                provider=agent_target.provider,
-                model=agent_target.model,
-                adapter=adapter,
-                system_context=_build_agent_context(agent),
-            )
+    try:
+        targets, key_rows = await build_targets(
+            db,
+            user.id,
+            specs_needed,
+            [build_agent_context(agent) for _, agent in survivors]
+            + [DEFAULT_STYLE_PROMPT] * len(leftover_specs),
         )
-        labels.append(agent.name)
-    for spec in leftover_specs:
-        api_key = await get_active_key_for_provider(db, user.id, spec.provider)
-        adapter = build_provider(spec.provider, api_key)
-        targets.append(
-            Target(
-                provider=spec.provider,
-                model=spec.model,
-                adapter=adapter,
-                system_context=_DEFAULT_STYLE_PROMPT,
-            )
-        )
-        labels.append(f"{spec.provider.value}/{spec.model}")
+    except TurnError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from exc
+    agent_by_index: dict[int, AgentResponse] = {i: agent for i, (_, agent) in enumerate(survivors)}
+    labels = [agent.name for _, agent in survivors] + [
+        f"{spec.provider.value}/{spec.model}" for spec in leftover_specs
+    ]
 
     # Same injection as the raw/single-agent flow, but appended into each
     # target's own system_context -- for a leftover/raw target (no agent
@@ -619,23 +548,13 @@ async def _send_multi_agent_message(
                     else memory_block
                 )
 
-    is_first_message = len(await list_messages(db, user.id, conversation_id)) == 0
+    is_first_message = await _is_empty(db, conversation_id)
 
     async def _record_and_flag(full_text: dict[int, str], last_chunks: dict[int, object], start: float):
         latency_ms = int((time.monotonic() - start) * 1000)
-        for i, (target, key_row) in enumerate(zip(targets, key_rows, strict=True)):
-            final_chunk = last_chunks.get(i)
-            await record_usage(
-                db,
-                user.id,
-                key_row.id,
-                target.provider,
-                target.model,
-                (final_chunk.input_tokens or 0) if final_chunk else 0,
-                (final_chunk.output_tokens or 0) if final_chunk else 0,
-                latency_ms,
-                message_id=target.message_id,
-            )
+        await record_turn_usage(
+            db, user.id, TurnPlan(targets, key_rows, None, None, None), last_chunks, latency_ms
+        )
         for i, target in enumerate(targets):
             agent = agent_by_index.get(i)
             if agent is not None:
@@ -678,8 +597,10 @@ async def _send_multi_agent_message(
             # actually occur -- guard anyway since send_message's return
             # type is now a union, so a future change here fails loudly
             # instead of an AttributeError on .delta.
-            if isinstance(chunk, ToolCallEvent):
+            if isinstance(chunk, (ToolCallEvent, ToolResultEvent)):
                 continue
+            if chunk.error:
+                yield _target_error_sse(chunk)
             if chunk.delta:
                 full_text[chunk.target_index] = full_text.get(chunk.target_index, "") + chunk.delta
                 yield {
@@ -754,7 +675,7 @@ async def _send_multi_agent_message(
         await db.commit()
 
         if is_first_message:
-            background_tasks.add_task(apply_generated_title, conversation_id, body.content)
+            background_tasks.add_task(apply_generated_title, conversation_id, body.content, user.id)
 
         yield {"event": "done", "data": json.dumps({"conversation_id": str(conversation_id)})}
 

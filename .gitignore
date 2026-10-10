@@ -39,7 +39,7 @@ dist/
 
 # --- Internal dev docs / planning notes (kept locally, not part of the
 # public repo) ---
-docs/
+/docs/
 
 # --- Dev/test scripts not part of the running app (kept locally) ---
 scripts/smoke_test_live.py

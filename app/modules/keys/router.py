@@ -7,14 +7,32 @@ from app.core.rate_limit import limiter
 from app.db.session import get_db
 from app.modules.auth.dependencies import get_current_user
 from app.modules.auth.models import User
-from app.modules.keys.schemas import AddKeyRequest, KeyResponse, UpdateKeyRequest
+from app.modules.keys.schemas import (
+    AddKeyRequest,
+    CheckKeyRequest,
+    CheckKeyResponse,
+    KeyResponse,
+    UpdateKeyRequest,
+)
 from app.modules.keys.service import (
     KeyNotFoundError,
     add_key,
+    check_key,
+    get_owned_key_plaintext,
     delete_key,
     list_keys,
     set_key_active,
 )
+
+_PROVIDER_NAMES = {
+    "google_ai_studio": "Google AI Studio",
+    "groq": "Groq",
+    "openrouter": "OpenRouter",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "tavily": "Tavily",
+    "huggingface": "Hugging Face",
+}
 
 router = APIRouter(prefix="/api/v1/keys", tags=["keys"])
 
@@ -27,7 +45,8 @@ async def add_key_endpoint(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await add_key(db, user.id, body.provider, body.label, body.api_key)
+    label = body.label.strip() or _PROVIDER_NAMES.get(body.provider.value, body.provider.value)
+    result = await add_key(db, user.id, body.provider, label, body.api_key.strip())
     await db.commit()
     return result
 
@@ -67,3 +86,26 @@ async def update_key_endpoint(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Key not found") from exc
     await db.commit()
     return result
+
+
+@router.post("/test", response_model=CheckKeyResponse)
+@limiter.limit("10/minute")
+async def check_key_endpoint(
+    request: Request, body: CheckKeyRequest, user: User = Depends(get_current_user)
+):
+    return await check_key(body.provider, body.api_key)
+
+
+@router.post("/{key_id}/test", response_model=CheckKeyResponse)
+@limiter.limit("10/minute")
+async def check_saved_key_endpoint(
+    request: Request,
+    key_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        provider, api_key = await get_owned_key_plaintext(db, user.id, key_id)
+    except KeyNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Key not found") from exc
+    return await check_key(provider, api_key)

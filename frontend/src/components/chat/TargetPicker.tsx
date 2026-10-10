@@ -6,53 +6,51 @@ import { Checkbox } from '../ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { PROVIDER_LABELS, targetKey, type Provider } from '../../lib/chat'
 import { listAgents, type Agent } from '../../lib/agents'
-import { listModels, type ModelInfo } from '../../lib/providers'
+import { listModels, pickDefaultModel, type ModelInfo } from '../../lib/providers'
 
 const inputClasses =
   'rounded-sm border border-rail-border bg-input px-2 py-1.5 font-body text-sm text-on-surface disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]'
 
 /** Live model list for `provider`, refetched whenever it changes. `status`
  * distinguishes "still loading" (disable Add, don't let "Loading…" become a
- * model id) from "no live list" (fall back to manual entry) from "got some". */
-function useProviderModels(provider: Provider | '') {
-  const [models, setModels] = useState<ModelInfo[]>([])
-  const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading')
+ * model id) from "no live list" (fall back to manual entry) from "got some".
+ * The loaded list remembers which provider it belongs to, so the render right
+ * after a provider switch reads as loading instead of exposing the old list. */
+export function useProviderModels(provider: Provider | '') {
+  const [loaded, setLoaded] = useState<{ provider: Provider; models: ModelInfo[] } | null>(null)
 
   useEffect(() => {
-    if (!provider) {
-      setModels([])
-      setStatus('unavailable')
-      return
-    }
+    if (!provider) return
     let cancelled = false
-    setStatus('loading')
-    setModels([])
     listModels(provider)
       .then((fetched) => {
-        if (cancelled) return
-        if (fetched.length === 0) {
-          setStatus('unavailable')
-        } else {
-          setModels([...fetched].sort((a, b) => a.id.localeCompare(b.id)))
-          setStatus('ready')
-        }
+        if (!cancelled) setLoaded({ provider, models: [...fetched].sort((a, b) => a.id.localeCompare(b.id)) })
       })
       .catch(() => {
-        if (!cancelled) setStatus('unavailable')
+        if (!cancelled) setLoaded({ provider, models: [] })
       })
     return () => {
       cancelled = true
     }
   }, [provider])
 
-  return { models, status }
+  if (!provider) return { models: [] as ModelInfo[], status: 'unavailable' as const }
+  if (loaded?.provider !== provider) return { models: [] as ModelInfo[], status: 'loading' as const }
+  return { models: loaded.models, status: loaded.models.length > 0 ? ('ready' as const) : ('unavailable' as const) }
 }
 
 /** Model picker for the add-target form: a live `<select>` when the
  * provider's key supports listing models, else the free-text fallback --
  * shared between raw and agent mode since the picking logic is identical. */
-function ModelField({ provider, model, onChange }: { provider: Provider | ''; model: string; onChange: (m: string) => void }) {
+export function ModelField({ provider, model, onChange }: { provider: Provider | ''; model: string; onChange: (m: string) => void }) {
   const { models, status } = useProviderModels(provider)
+
+  // An empty pick gets a good default rather than "Select model…" or whatever sorts first.
+  useEffect(() => {
+    if (status !== 'ready' || model || !provider) return
+    const picked = pickDefaultModel(provider, models.map((m) => m.id))
+    if (picked) onChange(picked)
+  }, [status, models, model, provider])
 
   if (status === 'loading') {
     return (
@@ -103,7 +101,16 @@ function ModelField({ provider, model, onChange }: { provider: Provider | ''; mo
  * play is decided by Composer's "Agent mode" toggle, lifted in Home.tsx. */
 export type ComposerTarget =
   | { kind: 'raw'; provider: Provider; model: string; enabled: boolean }
-  | { kind: 'agent'; agentId: string; agentName: string; provider: Provider; model: string; enabled: boolean }
+  | {
+      kind: 'agent'
+      agentId: string
+      agentName: string
+      provider: Provider
+      model: string
+      enabled: boolean
+      /** provider/model are the agent's own defaults -- send just its id. */
+      useDefault?: boolean
+    }
 
 function targetLabel(t: ComposerTarget): string {
   return t.kind === 'agent'
@@ -129,6 +136,12 @@ interface TargetPickerProps {
   onAdd: (target: ComposerTarget) => void
   onToggleEnabled: (index: number, enabled: boolean) => void
   onRemove: (index: number) => void
+  /** Lets Home open the picker (an @-mentioned agent with no default model,
+   * or "Change model" on a failed reply). Uncontrolled when omitted. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** Agent preselected in the add form the next time the picker opens. */
+  prefillAgentId?: string
 }
 
 /** Top-of-pane pill + popover: picks raw provider/model targets when Agent
@@ -142,8 +155,16 @@ export function TargetPicker({
   onAdd,
   onToggleEnabled,
   onRemove,
+  open: controlledOpen,
+  onOpenChange,
+  prefillAgentId,
 }: TargetPickerProps) {
-  const [open, setOpen] = useState(false)
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = controlledOpen ?? localOpen
+  const setOpen = (next: boolean) => {
+    setLocalOpen(next)
+    onOpenChange?.(next)
+  }
   const [provider, setProvider] = useState<Provider | ''>(activeProviders[0] ?? '')
   const [model, setModel] = useState('')
   const [agentId, setAgentId] = useState('')
@@ -158,8 +179,13 @@ export function TargetPicker({
   function resetForm() {
     setProvider(activeProviders[0] ?? '')
     setModel('')
-    setAgentId('')
+    setAgentId(prefillAgentId ?? '')
   }
+
+  // Opened from outside (controlled), so onOpenChange below never saw it.
+  useEffect(() => {
+    if (controlledOpen) resetForm()
+  }, [controlledOpen, prefillAgentId])
 
   function confirmAdd() {
     if (!provider || !model.trim()) return

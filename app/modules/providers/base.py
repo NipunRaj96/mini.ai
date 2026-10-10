@@ -1,6 +1,11 @@
+import asyncio
+import json
+import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal, Protocol
+
+import httpx
 
 
 @dataclass
@@ -59,3 +64,34 @@ class LLMProvider(Protocol):
     def stream_chat(
         self, messages: list[ChatMessage], model: str, tools: list[ToolDef] | None = None
     ) -> AsyncIterator[ChatChunk]: ...
+
+
+async def iter_sse_json(response) -> AsyncIterator[dict]:
+    """Parsed JSON of each SSE `data:` line, stopping at `[DONE]`."""
+    async for line in response.aiter_lines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        raw = line.removeprefix("data:").strip()
+        if raw == "[DONE]":
+            return
+        yield json.loads(raw)
+
+
+_shared_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def shared_http_client() -> httpx.AsyncClient:
+    """One pooled client per event loop for all provider calls: reuses TLS
+    connections across requests instead of opening (and leaking) a client per turn."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # built outside a loop (sync callers): nothing to share
+        return httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0))
+    client = _shared_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0))
+        _shared_clients[loop] = client
+    return client

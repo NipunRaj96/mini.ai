@@ -1,11 +1,14 @@
 import uuid
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_secret, encrypt_secret
 from app.modules.keys.models import Provider, ProviderKey
-from app.modules.keys.schemas import KeyResponse
+from app.modules.keys.schemas import CheckKeyResponse, KeyResponse
+from app.modules.providers.registry import UnsupportedProviderError, build_provider
+from app.modules.search.adapters.tavily import TavilyProvider
 
 
 class KeyNotFoundError(Exception):
@@ -77,6 +80,9 @@ async def get_active_key_row_for_provider(
             ProviderKey.provider == provider,
             ProviderKey.is_active.is_(True),
         )
+        # Several active keys for one provider: the newest one wins, deterministically.
+        .order_by(ProviderKey.created_at.desc())
+        .limit(1)
     )
 
 
@@ -85,3 +91,33 @@ async def get_active_key_for_provider(
 ) -> str | None:
     key = await get_active_key_row_for_provider(db, user_id, provider)
     return decrypt_secret(key.encrypted_key) if key else None
+
+
+async def get_owned_key_plaintext(
+    db: AsyncSession, user_id: uuid.UUID, key_id: uuid.UUID
+) -> tuple[Provider, str]:
+    key = await db.get(ProviderKey, key_id)
+    if key is None or key.user_id != user_id:
+        raise KeyNotFoundError(key_id)
+    return key.provider, decrypt_secret(key.encrypted_key)
+
+
+async def check_key(provider: Provider, api_key: str) -> CheckKeyResponse:
+    # Error text is fixed per failure kind: provider messages can echo the key back.
+    try:
+        if provider == Provider.TAVILY:
+            await TavilyProvider(api_key).search("test", max_results=1)
+            return CheckKeyResponse(ok=True)
+        models = await build_provider(provider, api_key).list_models()
+        return CheckKeyResponse(ok=True, model_count=len(models))
+    except UnsupportedProviderError:
+        return CheckKeyResponse(ok=False, error="Live checks aren't available for this provider")
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (401, 403):
+            return CheckKeyResponse(ok=False, error="The provider rejected this key")
+        return CheckKeyResponse(ok=False, error=f"The provider returned HTTP {code}")
+    except httpx.RequestError:
+        return CheckKeyResponse(ok=False, error="Couldn't reach the provider")
+    except Exception:
+        return CheckKeyResponse(ok=False, error="The provider sent an unexpected response")

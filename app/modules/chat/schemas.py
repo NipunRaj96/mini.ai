@@ -19,6 +19,7 @@ class ConversationSummary(BaseModel):
     id: uuid.UUID
     title: str | None
     updated_at: datetime
+    has_unread: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -30,9 +31,18 @@ class MessageResponse(BaseModel):
     provider: Provider | None
     model: str | None
     request_group_id: uuid.UUID | None
+    tool_trace: list[dict] | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class BranchRequest(BaseModel):
+    message_id: uuid.UUID
+
+
+class ApprovalDecision(BaseModel):
+    approved: bool
 
 
 class TargetSpec(BaseModel):
@@ -47,8 +57,9 @@ class AgentTarget(BaseModel):
     mis-pairing hazard: wrong order = wrong agent-model match, still 200 OK)."""
 
     agent_id: uuid.UUID
-    provider: Provider
-    model: str
+    # Omitted: use the agent's own default model.
+    provider: Provider | None = None
+    model: str | None = None
 
 
 class SendMessageRequest(BaseModel):
@@ -57,6 +68,10 @@ class SendMessageRequest(BaseModel):
     use_docs: bool = False
     use_web_search: bool = False
     use_deep_research: bool = False
+    # Offer tools from every active MCP server (raw chats; agents use their own list).
+    use_mcp: bool = False
+    # Let the model hand sub-tasks to the user's deployed agents.
+    use_agents: bool = False
     agent_id: uuid.UUID | None = None
     agent_targets: list[AgentTarget] = []
     synthesize: bool = False

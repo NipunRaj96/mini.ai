@@ -1,5 +1,7 @@
 import httpx
 
+from app.modules.providers.base import shared_http_client
+
 from app.modules.search.base import SearchResult
 
 _BASE_URL = "https://api.tavily.com"
@@ -8,7 +10,7 @@ _BASE_URL = "https://api.tavily.com"
 class TavilyProvider:
     def __init__(self, api_key: str, client: httpx.AsyncClient | None = None):
         self._api_key = api_key
-        self._client = client or httpx.AsyncClient(timeout=60.0)
+        self._client = client or shared_http_client()
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"}

@@ -1,10 +1,12 @@
 import clsx from 'clsx'
-import { FileText, Link as LinkIcon, Search } from 'lucide-react'
+import { AlertCircle, FileText, GitBranch, Link as LinkIcon, Search } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import type { Parent, Root, Text } from 'mdast'
 import ReactMarkdown from 'react-markdown'
 import { visit } from 'unist-util-visit'
-import { PROVIDER_LABELS, type ChatMessage, type Provider, type ResearchStepData, type ToolCallData } from '../../lib/chat'
+import { PROVIDER_LABELS, type ChatMessage, type Provider, type ResearchStepData } from '../../lib/chat'
+import { ToolTrace, type ServerNames, type TraceStep } from './ToolTrace'
 
 /** router.py's `_format_source_citation` makes the model reproduce document/web
  * citations verbatim as literal `[source: ...]` bracket text in its markdown --
@@ -17,6 +19,16 @@ import { PROVIDER_LABELS, type ChatMessage, type Provider, type ResearchStepData
  * text before the closing `]` arrives simply doesn't match yet -- same
  * tolerance as the rest of this file's markdown-mid-stream handling. */
 const CITATION_RE = /\[source:\s*([^\]]+)\]/g
+
+/** Browsing-style markers like `【1†L1-L4】` some models print even when no tool
+ * ran -- they point at nothing, so they're dropped before parsing. */
+const FAKE_CITATION_RE = /【[^】]*†[^】]*】/g
+/** Some models wrap real citations in full-width brackets: `【source: url】`. */
+const WIDE_CITATION_RE = /【\s*(source:[^】]+)】/g
+
+function cleanCitations(text: string): string {
+  return text.replace(FAKE_CITATION_RE, '').replace(WIDE_CITATION_RE, '[$1]')
+}
 
 function remarkCitations() {
   return (tree: Root) => {
@@ -112,7 +124,7 @@ function MarkdownText({ text, streaming = false }: { text: string; streaming?: b
           },
         }}
       >
-        {text}
+        {cleanCitations(text)}
       </ReactMarkdown>
       {streaming && (
         <span
@@ -130,6 +142,39 @@ export interface StreamBlock {
   provider: Provider
   model: string
   text: string
+  /** Plain-English reason this target failed mid-turn (SSE target_error). */
+  error?: string
+}
+
+const FAILED_PREFIX = '(request failed: '
+
+/** Persisted failed replies are stored as "(request failed: <reason>)". */
+function failedReason(content: string): string | null {
+  if (!content.startsWith(FAILED_PREFIX)) return null
+  return content.slice(FAILED_PREFIX.length).replace(/\)$/, '')
+}
+
+function ErrorCallout({ message, onChangeModel }: { message: string; onChangeModel?: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-sm border border-rail-border bg-input px-[var(--space-sm)] py-1.5 font-body text-sm text-on-surface-mid"
+    >
+      <AlertCircle className="mt-0.5 size-4 shrink-0 text-error/80" aria-hidden="true" />
+      <div className="flex min-w-0 flex-col items-start gap-1">
+        <p className="break-words">{message}</p>
+        {onChangeModel && (
+          <button
+            type="button"
+            onClick={onChangeModel}
+            className="rounded-sm font-body text-xs text-on-surface underline underline-offset-2 hover:text-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+          >
+            Change model
+          </button>
+        )}
+      </div>
+    </div>
+  )
 }
 
 interface MessageStreamProps {
@@ -141,12 +186,61 @@ interface MessageStreamProps {
    * Optional so existing callers/tests that predate deep research don't need
    * updating just to pass an empty array. */
   researchSteps?: ResearchStepData[]
-  /** Live trace of agentic tool calls (web_search / search_docs /
-   * deep_research) the model made this turn -- a sibling to researchSteps,
-   * same optional-for-old-callers reasoning. */
-  toolCalls?: ToolCallData[]
+  /** Live trace of tool calls the model made this turn -- a sibling to
+   * researchSteps, same optional-for-old-callers reasoning. */
+  toolCalls?: TraceStep[]
+  serverNames?: ServerNames
+  /** Shown as a hover action on assistant messages when provided. */
+  onBranch?: (messageId: string) => void
+  /** Offered next to a failed target's error. */
+  onChangeModel?: () => void
   isEmpty: boolean
   onStartFirst: () => void
+  /** No active provider key yet: the empty state becomes setup steps. */
+  noKeys?: boolean
+  /** Who will answer, e.g. "Ask anything — gpt-4o-mini will answer." */
+  emptyHint?: string
+}
+
+const KEY_LINKS = [
+  { label: 'Groq', href: 'https://console.groq.com/keys' },
+  { label: 'Google AI Studio', href: 'https://aistudio.google.com/apikey' },
+]
+
+function ConnectModelCard() {
+  return (
+    <div className="w-full max-w-md rounded-lg border border-rail-border bg-surface p-[var(--space-lg)] text-left">
+      <h2 className="font-display text-lg font-medium text-on-surface">Connect a model to start</h2>
+      <ol className="mt-[var(--space-md)] flex list-decimal flex-col gap-2 pl-5 font-body text-sm text-on-surface-mid">
+        <li>
+          Get a free key from{' '}
+          {KEY_LINKS.map((k, i) => (
+            <span key={k.href}>
+              {i > 0 && ' or '}
+              <a
+                href={k.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-sm text-on-surface underline underline-offset-2 hover:text-primary-hover"
+              >
+                {k.label}
+                <span className="sr-only"> (opens in a new tab)</span>
+              </a>
+            </span>
+          ))}
+          .
+        </li>
+        <li>Paste it in Settings.</li>
+        <li>Ask anything.</li>
+      </ol>
+      <Link
+        to="/settings?add=key"
+        className="mt-[var(--space-md)] inline-flex rounded-sm bg-primary px-4 py-2 font-display text-sm font-medium text-on-primary transition-colors duration-150 hover:bg-primary-hover"
+      >
+        Add a key
+      </Link>
+    </div>
+  )
 }
 
 type Item = { type: 'user'; message: ChatMessage } | { type: 'assistant'; messages: ChatMessage[] }
@@ -185,28 +279,18 @@ function providerLabel(provider: Provider | null): string {
   return provider ? PROVIDER_LABELS[provider] : 'assistant'
 }
 
-const TOOL_CALL_VERBS: Record<string, string> = {
-  web_search: 'Searching the web',
-  search_docs: 'Searching your documents',
-  deep_research: 'Researching',
-}
-
-/** `arguments`' shape is opaque JSON from the backend's tool-call loop -- read
- * `query` defensively (may be missing, or not a string) rather than assuming
- * the exact contract every tool lands on. */
-function toolCallLabel(call: ToolCallData): string {
-  const verb = TOOL_CALL_VERBS[call.name] ?? call.name
-  const query = call.arguments?.query
-  return typeof query === 'string' && query.length > 0 ? `${verb}: "${query}"` : verb
-}
-
 export function MessageStream({
   messages,
   streamBlocks,
   researchSteps = [],
   toolCalls = [],
+  serverNames,
+  onBranch,
+  onChangeModel,
   isEmpty,
   onStartFirst,
+  noKeys = false,
+  emptyHint = 'Pick a model at the top right and ask anything.',
 }: MessageStreamProps) {
   const items = groupMessages(messages)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -224,11 +308,16 @@ export function MessageStream({
 
   return (
     <div className="h-full flex-1 overflow-y-auto">
-      <div className="mx-auto flex min-h-full max-w-4xl flex-col justify-end gap-[var(--space-lg)] px-[var(--space-lg)] pb-56 pt-[var(--space-xl)]">
-        {isEmpty && (
+      <div className="mx-auto flex min-h-full max-w-4xl flex-col justify-end gap-[var(--space-lg)] px-[var(--gutter)] pb-56 pt-[var(--space-xl)]">
+        {isEmpty && noKeys && (
+          <div className="flex flex-1 items-center justify-center">
+            <ConnectModelCard />
+          </div>
+        )}
+        {isEmpty && !noKeys && (
           <div className="flex flex-1 flex-col items-center justify-center gap-[var(--space-sm)] text-center">
-            <p className="font-display text-lg font-medium text-on-surface">Start your first conversation</p>
-            <p className="font-body text-sm text-on-surface-mid">Pick a target below and ask anything.</p>
+            <p className="font-display text-lg font-medium text-on-surface">What can I help with?</p>
+            <p className="font-body text-sm text-on-surface-mid">{emptyHint}</p>
             <button
               type="button"
               onClick={onStartFirst}
@@ -252,12 +341,36 @@ export function MessageStream({
               className={clsx('grid gap-[var(--space-lg)]', item.messages.length > 1 && 'md:grid-cols-2')}
             >
               {item.messages.map((m) => (
-                <div key={m.id} className="flex flex-col gap-1.5">
-                  <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid">
-                    {providerLabel(m.provider)}
-                    {m.model ? ` · ${m.model}` : ''}
-                  </p>
-                  <MarkdownText text={m.content} />
+                <div key={m.id} className="group flex flex-col gap-1.5">
+                  <div className="flex min-h-6 items-center gap-2">
+                    <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid">
+                      {providerLabel(m.provider)}
+                      {m.model ? ` · ${m.model}` : ''}
+                    </p>
+                    {onBranch && (
+                      <button
+                        type="button"
+                        onClick={() => onBranch(m.id)}
+                        aria-label="Branch from here"
+                        title="Branch from here"
+                        className={clsx(
+                          'rounded-sm p-1 text-on-surface-low opacity-0 transition-opacity duration-150',
+                          'hover:text-on-surface group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
+                          'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]',
+                        )}
+                      >
+                        <GitBranch className="size-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  {m.tool_trace && m.tool_trace.length > 0 && (
+                    <ToolTrace steps={m.tool_trace} serverNames={serverNames} />
+                  )}
+                  {failedReason(m.content) !== null ? (
+                    <ErrorCallout message={failedReason(m.content)!} onChangeModel={onChangeModel} />
+                  ) : (
+                    <MarkdownText text={m.content} />
+                  )}
                 </div>
               ))}
             </div>
@@ -280,19 +393,7 @@ export function MessageStream({
           </div>
         )}
 
-        {toolCalls.length > 0 && (
-          <div
-            data-testid="tool-call-trace"
-            className="flex flex-col gap-1 rounded-lg border border-rail-border bg-surface px-[var(--space-md)] py-[var(--space-sm)] font-body text-xs text-on-surface-mid"
-          >
-            {toolCalls.map((call, i) => (
-              <p key={i} className="flex items-start gap-1.5">
-                <Search className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-                <span>{toolCallLabel(call)}</span>
-              </p>
-            ))}
-          </div>
-        )}
+        {toolCalls.length > 0 && <ToolTrace live steps={toolCalls} serverNames={serverNames} />}
 
         {streamBlocks.length > 0 && (
           <div className={clsx('grid gap-[var(--space-lg)]', streamBlocks.length > 1 && 'md:grid-cols-2')}>
@@ -301,7 +402,12 @@ export function MessageStream({
                 <p className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-primary">
                   {PROVIDER_LABELS[b.provider]} · {b.model}
                 </p>
-                <MarkdownText text={b.text || '…'} streaming />
+                {b.text && <MarkdownText text={b.text} streaming={!b.error} />}
+                {b.error ? (
+                  <ErrorCallout message={b.error} onChangeModel={onChangeModel} />
+                ) : (
+                  !b.text && <MarkdownText text="…" streaming />
+                )}
               </div>
             ))}
           </div>

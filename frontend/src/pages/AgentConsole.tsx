@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { FileText, Globe, Plug, Telescope, Users, type LucideIcon } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { Pill } from '../components/ui/Pill'
 import { ApiError } from '../lib/api'
@@ -9,11 +10,16 @@ import {
   updateAgent,
   listAgents,
   type Agent,
+  type AgentDraft,
   type AgentInput,
   type OutputFormat,
 } from '../lib/agents'
-import { listKeys, PROVIDER_LABELS, type ApiKey } from '../lib/chat'
+import { listKeys, PROVIDER_LABELS, type ApiKey, type Provider } from '../lib/chat'
 import { listMcpServers, type McpServer } from '../lib/mcpServers'
+import { listSkills, type Skill } from '../lib/skills'
+import { ModelField } from '../components/chat/TargetPicker'
+import { DraftAgentPanel } from '../components/agents/DraftAgentPanel'
+import { AgentMemoryList } from '../components/agents/AgentMemoryList'
 
 const OUTPUT_FORMATS: Array<{ value: OutputFormat; label: string }> = [
   { value: 'structured_markdown', label: 'Structured Markdown' },
@@ -22,10 +28,16 @@ const OUTPUT_FORMATS: Array<{ value: OutputFormat; label: string }> = [
   { value: 'custom', label: 'Custom' },
 ]
 
-const ALLOWED_TOOLS: Array<{ value: string; label: string }> = [
-  { value: 'web_search', label: 'Web search' },
-  { value: 'docs', label: 'Docs' },
+const ALLOWED_TOOLS: Array<{ value: string; label: string; icon: LucideIcon }> = [
+  { value: 'web_search', label: 'Web search', icon: Globe },
+  { value: 'docs', label: 'Your documents', icon: FileText },
+  { value: 'deep_research', label: 'Deep research', icon: Telescope },
+  { value: 'delegate', label: 'Ask other agents', icon: Users },
+  { value: 'mcp', label: 'Connected tools', icon: Plug },
 ]
+
+// Deep research already does its own searching; running both doubles the cost for the same answer.
+const EXCLUSIVE_TOOLS: Record<string, string> = { web_search: 'deep_research', deep_research: 'web_search' }
 
 interface FormState {
   name: string
@@ -37,6 +49,9 @@ interface FormState {
   jsonSchemaText: string
   allowedTools: string[]
   mcpServerIds: string[]
+  defaultProvider: Provider | ''
+  defaultModel: string
+  skillIds: string[]
 }
 
 function emptyForm(): FormState {
@@ -50,10 +65,13 @@ function emptyForm(): FormState {
     jsonSchemaText: '',
     allowedTools: [],
     mcpServerIds: [],
+    defaultProvider: '',
+    defaultModel: '',
+    skillIds: [],
   }
 }
 
-function formFromAgent(agent: Agent): FormState {
+function formFromAgent(agent: AgentDraft): FormState {
   return {
     name: agent.name,
     role: agent.role,
@@ -64,6 +82,9 @@ function formFromAgent(agent: Agent): FormState {
     jsonSchemaText: agent.json_schema ? JSON.stringify(agent.json_schema, null, 2) : '',
     allowedTools: agent.allowed_tools,
     mcpServerIds: agent.mcp_server_ids,
+    defaultProvider: agent.default_provider ?? '',
+    defaultModel: agent.default_model ?? '',
+    skillIds: agent.skill_ids,
   }
 }
 
@@ -71,12 +92,22 @@ const inputClasses =
   'w-full rounded-sm bg-input border border-[#22242b] px-3.5 py-2 text-[13px] text-on-surface ' +
   'placeholder-on-surface-low focus:border-[#383b45] focus:outline-none transition'
 
+const AGENT_EXAMPLES = [
+  'Every morning, brief me on AI news with sources',
+  'Review my writing and suggest clearer phrasing',
+  'Answer questions from my uploaded documents with citations',
+]
+
 export function AgentConsole() {
   const navigate = useNavigate()
 
   const [agents, setAgents] = useState<Agent[] | null>(null)
   const [keys, setKeys] = useState<ApiKey[]>([])
   const [mcpServers, setMcpServers] = useState<McpServer[]>([])
+  const [skills, setSkills] = useState<Skill[]>([])
+  const [drafted, setDrafted] = useState(false)
+  // Set when the panel was opened from the empty-state prompt: prefills and focuses the describe box.
+  const [describeSeed, setDescribeSeed] = useState<string | null>(null)
 
   const [panelOpen, setPanelOpen] = useState(false)
   const [editingAgent, setEditingAgent] = useState<Agent | null>(null)
@@ -100,6 +131,9 @@ export function AgentConsole() {
     listMcpServers()
       .then(setMcpServers)
       .catch(() => setMcpServers([]))
+    listSkills()
+      .then(setSkills)
+      .catch(() => setSkills([]))
   }, [])
 
   const isDirty = useMemo(() => JSON.stringify(form) !== JSON.stringify(initialForm), [form, initialForm])
@@ -113,7 +147,36 @@ export function AgentConsole() {
     setSaved(false)
     setJsonSchemaError(null)
     setMcpPickerOpen(false)
+    setDrafted(false)
+    setDescribeSeed(null)
     setPanelOpen(true)
+  }
+
+  function openDescribe(seed = '') {
+    openNew()
+    setDescribeSeed(seed)
+  }
+
+  function handleDrafted(draft: AgentDraft, provider: Provider, model: string) {
+    // The drafting model is a sensible default for @mentions/schedules when the draft names none.
+    const named = draft.default_provider && draft.default_model
+    setForm(
+      formFromAgent({
+        ...draft,
+        default_provider: named ? draft.default_provider : provider,
+        default_model: named ? draft.default_model : model,
+      }),
+    )
+    setSaveError(null)
+    setJsonSchemaError(null)
+    setDrafted(true)
+  }
+
+  function toggleTool(tool: string, on: boolean) {
+    setForm((f) => {
+      const rest = f.allowedTools.filter((t) => t !== tool && !(on && t === EXCLUSIVE_TOOLS[tool]))
+      return { ...f, allowedTools: on ? [...rest, tool] : rest }
+    })
   }
 
   function openEdit(agent: Agent) {
@@ -157,6 +220,11 @@ export function AgentConsole() {
         return null
       }
     }
+    const defaultModel = form.defaultModel.trim()
+    if (form.defaultProvider && !defaultModel) {
+      setSaveError('Pick a default model, or set the default provider to None.')
+      return null
+    }
     return {
       name: form.name,
       role: form.role,
@@ -170,6 +238,9 @@ export function AgentConsole() {
         .filter(Boolean),
       allowed_tools: form.allowedTools,
       mcp_server_ids: form.mcpServerIds,
+      default_provider: form.defaultProvider || null,
+      default_model: form.defaultProvider ? defaultModel : null,
+      skill_ids: form.skillIds,
     }
   }
 
@@ -214,6 +285,13 @@ export function AgentConsole() {
   }
 
   const activeKeys = keys.filter((k) => k.is_active)
+  // Tavily is search-only, so it can't draft or run an agent.
+  const chatProviders: Provider[] = [...new Set(activeKeys.map((k) => k.provider))].filter((p) => p !== 'tavily')
+  const defaultProviderOptions =
+    form.defaultProvider && !chatProviders.includes(form.defaultProvider)
+      ? [...chatProviders, form.defaultProvider]
+      : chatProviders
+  const hasMcpServers = mcpServers.some((s) => s.is_active)
   const availableMcpServers = mcpServers.filter((s) => s.is_active && !form.mcpServerIds.includes(s.id))
   const selectedMcpServers = mcpServers.filter((s) => form.mcpServerIds.includes(s.id))
 
@@ -254,7 +332,29 @@ export function AgentConsole() {
         {agents === null ? (
           <p className="font-body text-sm text-on-surface-mid">Loading…</p>
         ) : agents.length === 0 ? (
-          <p className="font-body text-sm text-on-surface-mid">No agents yet. Create one to get started.</p>
+          <div className="flex flex-col items-start gap-3 rounded-lg border border-rail-border bg-surface p-[var(--space-lg)]">
+            <div>
+              <h2 className="font-display text-base font-medium text-on-surface">No agents yet</h2>
+              <p className="mt-1 font-body text-sm text-on-surface-mid">
+                Say what you want done in plain words and we'll set up the agent for you to review.
+              </p>
+            </div>
+            <Button variant="primary" onClick={() => openDescribe()}>
+              Describe your first agent
+            </Button>
+            <div className="flex flex-wrap gap-2">
+              {AGENT_EXAMPLES.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  onClick={() => openDescribe(example)}
+                  className="rounded-pill border border-rail-border px-3 py-1 text-left font-body text-xs text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+                >
+                  {example}
+                </button>
+              ))}
+            </div>
+          </div>
         ) : (
           <ul className="flex flex-col gap-2">
             {agents.map((agent) => (
@@ -269,6 +369,18 @@ export function AgentConsole() {
                     {agent.is_deployed ? <Pill live className="shrink-0">Active</Pill> : <Pill className="shrink-0">Draft</Pill>}
                   </div>
                   <p className="mt-1 truncate font-body text-xs text-on-surface-mid">{agent.role}</p>
+                  {(agent.default_provider || agent.allowed_tools.length > 0) && (
+                    <div className="mt-1.5 flex min-w-0 items-center gap-2 text-on-surface-low">
+                      {agent.default_provider && agent.default_model && (
+                        <span className="min-w-0 truncate font-mono text-[11px]">
+                          {PROVIDER_LABELS[agent.default_provider]} · {agent.default_model}
+                        </span>
+                      )}
+                      {ALLOWED_TOOLS.filter((t) => agent.allowed_tools.includes(t.value)).map(({ value, label, icon: Icon }) => (
+                        <Icon key={value} role="img" aria-label={label} className="h-3.5 w-3.5 shrink-0" />
+                      ))}
+                    </div>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -321,6 +433,19 @@ export function AgentConsole() {
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 text-[13px]">
+              {!editingAgent && (
+                <DraftAgentPanel
+                  providers={chatProviders}
+                  onDrafted={handleDrafted}
+                  initialDescription={describeSeed ?? ''}
+                  autoFocus={describeSeed !== null}
+                />
+              )}
+              {drafted && !editingAgent && (
+                <p role="status" className="rounded-sm border border-accent/30 px-3 py-2 font-body text-[12px] text-on-surface">
+                  Review and create — nothing is saved yet.
+                </p>
+              )}
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <label className="font-display text-[12px] font-medium uppercase tracking-wide text-on-surface-mid">
@@ -455,26 +580,109 @@ export function AgentConsole() {
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1.5 block font-body text-[12px] font-medium text-on-surface-mid">Allowed Tools</label>
-                  <div className="flex gap-4">
-                    {ALLOWED_TOOLS.map((tool) => (
-                      <label key={tool.value} className="flex items-center gap-1.5 font-body text-[12px] text-on-surface">
-                        <input
-                          type="checkbox"
-                          checked={form.allowedTools.includes(tool.value)}
-                          onChange={(e) =>
-                            setForm((f) => ({
-                              ...f,
-                              allowedTools: e.target.checked
-                                ? [...f.allowedTools, tool.value]
-                                : f.allowedTools.filter((t) => t !== tool.value),
-                            }))
-                          }
-                        />
-                        {tool.label}
-                      </label>
-                    ))}
+                  <label htmlFor="agent-default-provider" className="mb-1.5 block font-body text-[12px] font-medium text-on-surface-mid">
+                    Default model
+                  </label>
+                  <div className="flex flex-wrap items-start gap-2">
+                    <select
+                      id="agent-default-provider"
+                      value={form.defaultProvider}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, defaultProvider: e.target.value as Provider | '', defaultModel: '' }))
+                      }
+                      className="rounded-sm border border-rail-border bg-input px-2 py-1.5 font-body text-sm text-on-surface"
+                    >
+                      <option value="">None</option>
+                      {defaultProviderOptions.map((p) => (
+                        <option key={p} value={p}>
+                          {PROVIDER_LABELS[p]}
+                        </option>
+                      ))}
+                    </select>
+                    {form.defaultProvider && (
+                      <ModelField
+                        provider={form.defaultProvider}
+                        model={form.defaultModel}
+                        onChange={(m) => setForm((f) => ({ ...f, defaultModel: m }))}
+                      />
+                    )}
                   </div>
+                  <p className="mt-1 font-body text-[11px] text-on-surface-low">
+                    Used when you @mention this agent or run it on a schedule
+                  </p>
+                </div>
+                <fieldset>
+                  <legend className="mb-1.5 block font-body text-[12px] font-medium text-on-surface-mid">Allowed Tools</legend>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    {ALLOWED_TOOLS.map((tool) => {
+                      const checked = form.allowedTools.includes(tool.value)
+                      const disabled = tool.value === 'mcp' && !hasMcpServers && !checked
+                      return (
+                        <label
+                          key={tool.value}
+                          title={disabled ? 'Add an MCP server in Settings first' : undefined}
+                          className="flex items-center gap-1.5 font-body text-[12px] text-on-surface has-[:disabled]:opacity-50"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={(e) => toggleTool(tool.value, e.target.checked)}
+                          />
+                          {tool.label}
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <p className="mt-1 font-body text-[11px] text-on-surface-low">
+                    Web search and Deep research can't both be on: deep research already searches the web.
+                  </p>
+                </fieldset>
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span id="agent-skills-label" className="font-body text-[12px] font-medium text-on-surface-mid">
+                      Skills
+                    </span>
+                    {/* New tab so an unsaved form isn't lost. */}
+                    <Link
+                      to="/settings"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-display text-[11px] font-medium uppercase tracking-[0.03em] text-on-surface-mid hover:text-primary"
+                    >
+                      Manage skills
+                    </Link>
+                  </div>
+                  {skills.length === 0 ? (
+                    <p className="font-body text-[12px] text-on-surface-low">No skills yet.</p>
+                  ) : (
+                    <div role="group" aria-labelledby="agent-skills-label" className="flex flex-wrap gap-1.5">
+                      {skills.map((skill) => {
+                        const on = form.skillIds.includes(skill.id)
+                        return (
+                          <button
+                            key={skill.id}
+                            type="button"
+                            aria-pressed={on}
+                            title={skill.description}
+                            onClick={() =>
+                              setForm((f) => ({
+                                ...f,
+                                skillIds: on ? f.skillIds.filter((id) => id !== skill.id) : [...f.skillIds, skill.id],
+                              }))
+                            }
+                            className={
+                              on
+                                ? 'rounded-lg border border-rail-border bg-rail-hover px-2.5 py-1 font-mono text-[11.5px] text-on-surface'
+                                : 'rounded-lg border border-[#22242b] bg-input px-2.5 py-1 font-mono text-[11.5px] text-on-surface-mid hover:border-[#383b45] hover:text-on-surface'
+                            }
+                          >
+                            {skill.name}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
@@ -532,6 +740,7 @@ export function AgentConsole() {
                     </div>
                   )}
                 </div>
+                {editingAgent && <AgentMemoryList agentId={editingAgent.id} />}
               </div>
 
               {saveError && (

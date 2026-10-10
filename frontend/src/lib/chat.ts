@@ -38,6 +38,17 @@ export interface Conversation {
   id: string
   title: string | null
   updated_at: string
+  /** A routine run landed here since the user last opened it. */
+  has_unread?: boolean
+}
+
+export type ToolStatus = 'running' | 'ok' | 'failed' | 'denied'
+
+/** One persisted step of an assistant message's tool use. */
+export interface ToolTraceEntry {
+  name: string
+  arguments: Record<string, unknown>
+  status: string
 }
 
 export interface ChatMessage {
@@ -47,6 +58,7 @@ export interface ChatMessage {
   provider: Provider | null
   model: string | null
   request_group_id: string | null
+  tool_trace?: ToolTraceEntry[] | null
   created_at: string
 }
 
@@ -55,14 +67,13 @@ export interface Target {
   model: string
 }
 
-/** One tagged agent bound explicitly to its own provider/model — mirrors the
- * backend's AgentTarget (app/modules/chat/schemas.py): an agent has no model
- * of its own, so the caller states the pairing directly. Field is snake_case
- * to match the wire body exactly, no case conversion needed at the call site. */
+/** One tagged agent -- mirrors the backend's AgentTarget. provider/model are
+ * omitted when the agent should run on its own default model. Snake_case to
+ * match the wire body exactly. */
 export interface AgentTarget {
   agent_id: string
-  provider: Provider
-  model: string
+  provider?: Provider
+  model?: string
 }
 
 export function listKeys(): Promise<ApiKey[]> {
@@ -93,10 +104,33 @@ export function listMessages(conversationId: string): Promise<ChatMessage[]> {
   return apiFetch<ChatMessage[]>(`/api/v1/chat/conversations/${conversationId}/messages`)
 }
 
+export async function branchConversation(conversationId: string, messageId: string): Promise<Conversation> {
+  const created = await apiFetch<{ id: string; title: string | null; created_at: string }>(
+    `/api/v1/chat/conversations/${conversationId}/branch`,
+    { method: 'POST', body: JSON.stringify({ message_id: messageId }) },
+  )
+  return { id: created.id, title: created.title, updated_at: created.created_at }
+}
+
+/** Answers a paused tool call. 404 means it already expired (5 min) or never existed. */
+export function decideApproval(approvalId: string, approved: boolean): Promise<void> {
+  return apiFetch<void>(`/api/v1/chat/approvals/${approvalId}`, {
+    method: 'POST',
+    body: JSON.stringify({ approved }),
+  })
+}
+
 export interface DeltaData {
   provider: Provider
   model: string
   text: string
+}
+
+/** One target failed mid-turn; `message` is already plain English. */
+export interface TargetErrorData {
+  provider: Provider
+  model: string
+  message: string
 }
 
 export interface DoneData {
@@ -121,6 +155,10 @@ export interface SendMessageOptions {
   /** Scopes use_docs' search to these document ids (the sidebar's Docs
    * checklist) -- mirrors the backend's SendMessageRequest.document_ids. */
   documentIds?: string[]
+  /** Offer tools from the user's active MCP servers. */
+  useMcp?: boolean
+  /** Let the model hand sub-tasks to the user's deployed agents. */
+  useAgents?: boolean
 }
 
 /** One round of the backend's bounded deep-research loop (see
@@ -132,13 +170,22 @@ export interface ResearchStepData {
   sources_found: string[]
 }
 
-/** One agentic tool call the model made mid-turn (web_search / search_docs /
- * deep_research) -- streamed live via `event: tool_call`, the same way
- * ResearchStepData rides `event: research_step`. `arguments` is opaque JSON
- * (shape depends on the tool), so consumers read out of it defensively. */
+/** One agentic tool call the model made mid-turn -- streamed live via
+ * `event: tool_call`. `arguments` is opaque JSON (shape depends on the tool),
+ * so consumers read out of it defensively. A non-null `approval_id` means the
+ * backend is paused until decideApproval() answers it. */
 export interface ToolCallData {
   name: string
   arguments: Record<string, unknown>
+  provider?: Provider
+  model?: string
+  call_id?: string
+  approval_id?: string | null
+}
+
+export interface ToolResultData {
+  call_id: string
+  status: Exclude<ToolStatus, 'running'>
 }
 
 export function sendMessage(
@@ -149,6 +196,8 @@ export function sendMessage(
   onDone: (data: DoneData) => void,
   onResearchStep?: (data: ResearchStepData) => void,
   onToolCall?: (data: ToolCallData) => void,
+  onToolResult?: (data: ToolResultData) => void,
+  onTargetError?: (data: TargetErrorData) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   // Lean body, mirroring the backend's optional fields -- an empty/omitted
@@ -164,6 +213,8 @@ export function sendMessage(
     use_web_search?: boolean
     use_deep_research?: boolean
     document_ids?: string[]
+    use_mcp?: boolean
+    use_agents?: boolean
   } = { content }
   if (options.targets?.length) body.targets = options.targets
   if (options.agentTargets?.length) body.agent_targets = options.agentTargets
@@ -172,6 +223,8 @@ export function sendMessage(
   if (options.useWebSearch) body.use_web_search = true
   if (options.useDeepResearch) body.use_deep_research = true
   if (options.documentIds?.length) body.document_ids = options.documentIds
+  if (options.useMcp) body.use_mcp = true
+  if (options.useAgents) body.use_agents = true
 
   return streamSSE(
     `/api/v1/chat/conversations/${conversationId}/messages`,
@@ -181,6 +234,8 @@ export function sendMessage(
       else if (event === 'done') onDone(JSON.parse(data) as DoneData)
       else if (event === 'research_step' && onResearchStep) onResearchStep(JSON.parse(data) as ResearchStepData)
       else if (event === 'tool_call' && onToolCall) onToolCall(JSON.parse(data) as ToolCallData)
+      else if (event === 'tool_result' && onToolResult) onToolResult(JSON.parse(data) as ToolResultData)
+      else if (event === 'target_error' && onTargetError) onTargetError(JSON.parse(data) as TargetErrorData)
     },
     signal,
   )

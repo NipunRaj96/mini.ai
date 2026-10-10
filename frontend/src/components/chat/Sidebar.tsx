@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import clsx from 'clsx'
-import { Bot, PanelLeftClose, PanelLeftOpen, Plus, SquarePen } from 'lucide-react'
+import {
+  Activity,
+  Bot,
+  CalendarClock,
+  Inbox,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  SquarePen,
+} from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Avatar, AvatarFallback } from '../ui/avatar'
 import { Checkbox } from '../ui/checkbox'
@@ -12,11 +21,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu'
+import { listActions } from '../../lib/actions'
 import { listAgents } from '../../lib/agents'
 import { ApiError } from '../../lib/api'
 import { deleteDocument, listDocuments, uploadDocument, type Document } from '../../lib/docs'
 import type { Conversation } from '../../lib/chat'
 import type { User } from '../../lib/auth'
+import { formatRelativeTime } from '../../lib/utils'
 
 interface SidebarProps {
   conversations: Conversation[]
@@ -38,29 +49,13 @@ interface SidebarProps {
   onToggleCollapse: () => void
 }
 
-const RELATIVE_UNITS: Array<[number, Intl.RelativeTimeFormatUnit]> = [
-  [60, 'second'],
-  [60, 'minute'],
-  [24, 'hour'],
-  [7, 'day'],
-  [4.345, 'week'],
-  [12, 'month'],
-  [Number.POSITIVE_INFINITY, 'year'],
+const NAV_LINKS = [
+  { to: '/routines', label: 'Routines', icon: CalendarClock },
+  { to: '/inbox', label: 'Inbox', icon: Inbox },
+  { to: '/activity', label: 'Activity', icon: Activity },
 ]
-const relativeTimeFormatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 
-function formatRelativeTime(iso: string): string {
-  const ms = new Date(iso).getTime()
-  if (!Number.isFinite(ms)) return ''
-  let value = Math.round((Date.now() - ms) / 1000)
-  let unit: Intl.RelativeTimeFormatUnit = 'second'
-  for (const [amount, nextUnit] of RELATIVE_UNITS) {
-    unit = nextUnit
-    if (Math.abs(value) < amount) break
-    value = Math.round(value / amount)
-  }
-  return relativeTimeFormatter.format(-value, unit)
-}
+const POLL_PENDING_MS = 60_000
 
 /** "Chocolate Bar" — fixed 300px conversation rail. */
 export function Sidebar({
@@ -85,12 +80,30 @@ export function Sidebar({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [pendingCount, setPendingCount] = useState(0)
 
   useEffect(() => {
     listAgents()
       .then((all) => setDeployedCount(all.filter((a) => a.is_deployed).length))
       .catch(() => setDeployedCount(null))
   }, [])
+
+  // Approvals pile up while the user is away, so recheck on focus and every minute.
+  useEffect(() => {
+    const load = () =>
+      listActions('pending')
+        .then((pending) => setPendingCount(pending.length))
+        .catch(() => {})
+    void load()
+    window.addEventListener('focus', load)
+    const timer = window.setInterval(load, POLL_PENDING_MS)
+    return () => {
+      window.removeEventListener('focus', load)
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  const badgeText = pendingCount > 99 ? '99+' : String(pendingCount)
 
   function refreshDocs() {
     return listDocuments()
@@ -201,6 +214,29 @@ export function Sidebar({
             <Bot className="h-4 w-4" aria-hidden="true" />
           </Link>
 
+          {NAV_LINKS.map(({ to, label, icon: Icon }) => {
+            const badge = to === '/inbox' && pendingCount > 0
+            return (
+              <Link
+                key={to}
+                to={to}
+                aria-label={badge ? `${label} (${pendingCount} waiting)` : label}
+                title={label}
+                className="relative mt-1 flex h-8 w-8 items-center justify-center rounded-sm text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                {badge && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-1 -top-1 min-w-4 rounded-pill bg-accent px-1 text-center font-display text-[10px] font-semibold leading-4 text-on-primary"
+                  >
+                    {badgeText}
+                  </span>
+                )}
+              </Link>
+            )
+          })}
+
           {user && (
             <div className="mt-auto">
               <DropdownMenu>
@@ -264,6 +300,24 @@ export function Sidebar({
                 )}
               </span>
             </Link>
+            {NAV_LINKS.map(({ to, label, icon: Icon }) => (
+              <Link
+                key={to}
+                to={to}
+                className="mt-0.5 flex items-center gap-2.5 rounded-sm px-3 py-1.5 font-display text-sm font-medium text-on-surface-mid transition-colors duration-150 hover:bg-rail-elevated hover:text-on-surface"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center">
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="flex-1">{label}</span>
+                {to === '/inbox' && pendingCount > 0 && (
+                  <span className="min-w-5 rounded-pill bg-accent px-1.5 text-center text-[11px] font-semibold leading-5 text-on-primary">
+                    {badgeText}
+                    <span className="sr-only"> waiting</span>
+                  </span>
+                )}
+              </Link>
+            ))}
           </div>
 
           <div className="mt-[var(--space-md)] px-[var(--space-md)]">
@@ -362,8 +416,14 @@ export function Sidebar({
                         c.id === activeId ? 'bg-rail-hover' : 'hover:bg-rail-elevated',
                       )}
                     >
-                      <span className="block truncate font-body text-sm text-on-surface">
-                        {c.title ?? 'Untitled'}
+                      <span className="flex items-center gap-1.5 font-body text-sm text-on-surface">
+                        <span className="truncate">{c.title ?? 'Untitled'}</span>
+                        {c.has_unread && (
+                          <>
+                            <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+                            <span className="sr-only">(new activity)</span>
+                          </>
+                        )}
                       </span>
                       <span className="block font-body text-xs text-on-surface-low">
                         {formatRelativeTime(c.updated_at)}

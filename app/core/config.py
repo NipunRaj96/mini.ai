@@ -29,6 +29,14 @@ class Settings(BaseSettings):
     miniai_system_groq_api_key: str = ""
     miniai_system_tavily_api_key: str = ""
     redis_url: str = "redis://localhost:6379"
+    allow_private_mcp_urls: bool = False
+    # Daily allowances for the platform's own Groq (titles) and Tavily (search
+    # fallback) keys. A user's own Tavily key is never limited here.
+    system_titles_per_user_daily: int = 40
+    system_searches_per_user_daily: int = 30
+    system_calls_global_daily: int = 3000
+    # Interactive API docs list every endpoint; turn them off in production.
+    api_docs_enabled: bool = True
     # Comma-separated origins the SPA is served from (Vite dev server by default).
     cors_origins: str = "http://localhost:5173"
 
