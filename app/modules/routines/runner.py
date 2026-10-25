@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.agents.guardrails import check_input
@@ -143,3 +143,8 @@ async def run_due_routines(
         else:
             await run(routine_id)
     return len(ids)
+
+
+async def next_due_at(db: AsyncSession) -> datetime | None:
+    """When the earliest enabled routine is next due, or None if none is scheduled."""
+    return await db.scalar(select(func.min(Routine.next_run_at)).where(Routine.enabled.is_(True)))

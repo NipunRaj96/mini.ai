@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from arq import cron
@@ -8,7 +9,8 @@ from app.db.session import async_session_factory
 from app.modules.actions.service import execute_action
 from app.modules.chat.turn import get_docs_embedder
 from app.modules.docs.service import ingest_document
-from app.modules.routines.runner import run_due_routines, run_routine
+from app.core.queue import NEXT_ROUTINE_KEY
+from app.modules.routines.runner import next_due_at, run_due_routines, run_routine
 
 # The worker is a separate process from the FastAPI app — it never imports the routers
 # that transitively pull in every model module, so SQLAlchemy's mapper never sees
@@ -48,13 +50,26 @@ async def run_action_job(ctx, action_id: str) -> None:
         await execute_action(session, uuid.UUID(action_id))
 
 
+# Re-read the schedule at least this often even if nothing changed, so a change
+# that raced the last check is never missed for long.
+NEXT_ROUTINE_TTL_S = 3600
+
+
 async def run_due_routines_job(ctx) -> int:
+    redis = ctx["redis"]
+    cached = await redis.get(NEXT_ROUTINE_KEY)
+    if cached is not None and float(cached) > time.time():
+        return 0  # nothing due yet: leave the database asleep
+
     async def enqueue(routine_id: uuid.UUID) -> None:
-        await ctx["redis"].enqueue_job("run_routine_job", str(routine_id))
+        await redis.enqueue_job("run_routine_job", str(routine_id))
 
     # Each due routine becomes its own job so one slow run can't hit the cron job's timeout.
     async with async_session_factory() as session:
-        return await run_due_routines(session, run=enqueue)
+        count = await run_due_routines(session, run=enqueue)
+        upcoming = await next_due_at(session)
+    await redis.set(NEXT_ROUTINE_KEY, upcoming.timestamp() if upcoming else "inf", ex=NEXT_ROUTINE_TTL_S)
+    return count
 
 
 class WorkerSettings:

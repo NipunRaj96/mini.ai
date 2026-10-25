@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from app.core.queue import enqueue
+from app.core.queue import enqueue, routines_changed
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,6 +66,7 @@ async def _check_agent(db: AsyncSession, user_id: uuid.UUID, agent_id: uuid.UUID
 
 async def _save(db: AsyncSession, routine: Routine) -> Routine:
     await db.commit()
+    await routines_changed()
     await db.refresh(routine)
     return routine
 

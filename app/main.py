@@ -5,13 +5,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.core.config import get_settings
 from app.core.rate_limit import limiter
-from app.db.session import async_session_factory
 from app.modules.actions.router import activity_router
 from app.modules.actions.router import router as actions_router
 from app.modules.agents.router import router as agents_router
@@ -95,11 +93,6 @@ app.include_router(routines_router)
 # HEAD too: uptime monitors probe with HEAD by default.
 @app.api_route("/health", methods=["GET", "HEAD"])
 async def health() -> dict[str, str]:
-    # Touch the database so a monitor's ping also keeps a sleeping free-tier
-    # database warm. Best effort: a slow wake-up must not fail the health check.
-    try:
-        async with async_session_factory() as session:
-            await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=3)
-    except Exception:
-        pass
+    # No database call: a monitor pinging every few minutes would keep a
+    # scale-to-zero database awake around the clock.
     return {"status": "ok"}
