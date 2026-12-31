@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { Button } from '../ui/Button'
 import type { Agent } from '../../lib/agents'
 import type { Provider } from '../../lib/chat'
+import { useOutage } from '../../lib/outage'
 import type { Skill } from '../../lib/skills'
 import { MentionMenu, type MentionItem } from './MentionMenu'
 import type { ComposerTarget } from './TargetPicker'
@@ -77,6 +78,8 @@ interface ComposerProps {
   synthesize: boolean
   onSynthesizeChange: (value: boolean) => void
   onSend: (content: string, opts: SendOptions) => void | Promise<void>
+  /** Send was pressed while the service is out and no model could be loaded. */
+  onSendDuringOutage?: () => void
   /** For the `/` menu. */
   skills?: Skill[]
   /** Deployed agents, for the `@` menu and the Agents toggle. */
@@ -102,6 +105,7 @@ export function Composer({
   synthesize,
   onSynthesizeChange,
   onSend,
+  onSendDuringOutage,
   skills = [],
   agents = [],
   onMentionAgent,
@@ -109,6 +113,7 @@ export function Composer({
   centered = false,
 }: ComposerProps) {
   const [input, setInput] = useState('')
+  const outage = useOutage()
   const [useWebSearch, setUseWebSearch] = useState(false)
   const [useDeepResearch, setUseDeepResearch] = useState(false)
   const [useMcp, setUseMcp] = useState(() => readPref(MCP_PREF_KEY))
@@ -157,6 +162,8 @@ export function Composer({
   // the synthesize checkbox below.
   const enabledCount = targets.filter((t) => t.enabled).length
   const canSend = input.trim().length > 0 && enabledCount > 0 && !streaming
+  // Keep Send alive then, so pressing it explains the problem instead of doing nothing.
+  const blockedByOutage = outage !== null && input.trim().length > 0 && enabledCount === 0
   // Same distinct-active-provider count Home.tsx already derives from
   // listKeys() into `activeProviders` -- reused as-is instead of a second
   // fetch, it's exactly the number the backend's synthesize gate checks.
@@ -205,6 +212,7 @@ export function Composer({
   }
 
   async function submit() {
+    if (blockedByOutage) return onSendDuringOutage?.()
     if (!canSend || sendingRef.current) return
     sendingRef.current = true
     const text = input.trim()
@@ -217,6 +225,10 @@ export function Composer({
         useMcp: showTools && useMcp,
         useAgents: showAgents && useAgents,
       })
+    } catch (err) {
+      // Never reached the chat: give the text back instead of losing it.
+      console.error('Send failed', err)
+      setInput((current) => current || text)
     } finally {
       sendingRef.current = false
     }
@@ -397,7 +409,7 @@ export function Composer({
           <Button
             aria-label="Send"
             onClick={submit}
-            disabled={!canSend}
+            disabled={!canSend && !blockedByOutage}
             loading={streaming}
             className="!h-8 !w-8 shrink-0 !rounded-full !p-0"
           >

@@ -6,18 +6,13 @@
  * endpoint here requires one. Applies the same one-time refresh-on-401 logic
  * as api.ts, checked before the body is read.
  */
-import { API_BASE, buildAuthHeaders, refreshAccessToken, AuthError } from './api'
+import { AuthError, buildAuthHeaders, refreshAccessToken, request } from './api'
 
 export type SSEEventHandler = (event: string, data: string) => void
 
 function postStream(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   const headers = buildAuthHeaders(true)
-  return fetch(`${API_BASE}${path}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  })
+  return request(path, { method: 'POST', headers, body: JSON.stringify(body), signal }, true)
 }
 
 function emitRecord(record: string, onEvent: SSEEventHandler): void {
@@ -66,7 +61,7 @@ export async function streamSSE(
 
   if (res.status === 401) {
     try {
-      await refreshAccessToken()
+      await refreshAccessToken(true)
     } catch {
       throw new AuthError()
     }
@@ -77,5 +72,12 @@ export async function streamSSE(
     throw new Error(`Stream request failed (${res.status})`)
   }
 
-  return readStream(res, onEvent)
+  try {
+    await readStream(res, onEvent)
+  } catch (err) {
+    // Cut off mid-answer: one more request finds out whether the whole service went
+    // away (request() raises the notice) or only this stream broke.
+    if (!signal?.aborted) void request('/api/v1/auth/me', { headers: buildAuthHeaders(false) }, true).catch(() => {})
+    throw err
+  }
 }

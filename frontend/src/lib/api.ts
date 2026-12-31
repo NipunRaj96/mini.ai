@@ -9,6 +9,8 @@
  * - Normalizes pydantic's 422 `{"detail": [...]}` shape into `{field, message}[]`.
  */
 
+import { reportResponse, reportUnreachable } from './outage'
+
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 
 const REFRESH_STORAGE_KEY = 'mini_ai_refresh_token'
@@ -100,20 +102,37 @@ export function buildAuthHeaders(hasBody: boolean): Headers {
   return headers
 }
 
+/** fetch() against the API that also notices when the whole service is down, so the
+ * outage notice can explain it. The caller still gets the original result or error.
+ * `userAction`: the person asked for this (sending, logging in), so a notice they
+ * already closed is shown again. */
+export async function request(path: string, init: RequestInit = {}, userAction = false): Promise<Response> {
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, init)
+  } catch (err) {
+    if (!init.signal?.aborted) void reportUnreachable(`${API_BASE}/health`, userAction)
+    throw err
+  }
+  await reportResponse(res, userAction)
+  return res
+}
+
 // Dedupes concurrent refreshes (e.g. api.ts and sse.ts both 401 at once) so
 // only one refresh request is ever in flight, and a single-use rotating
 // refresh token isn't burned twice.
 let refreshPromise: Promise<string> | null = null
 
-async function performRefresh(): Promise<string> {
+async function performRefresh(userAction: boolean): Promise<string> {
   const refreshToken = getRefreshToken()
   if (!refreshToken) throw new AuthError()
 
-  const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+  const init = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: refreshToken }),
-  })
+  }
+  const res = await request('/api/v1/auth/refresh', init, userAction)
   if (res.status === 401 || res.status === 403) {
     // The server says the session is really over: only then forget it.
     clearTokens()
@@ -128,9 +147,9 @@ async function performRefresh(): Promise<string> {
   return tokens.access_token
 }
 
-export function refreshAccessToken(): Promise<string> {
+export function refreshAccessToken(userAction = false): Promise<string> {
   if (!refreshPromise) {
-    refreshPromise = performRefresh().finally(() => {
+    refreshPromise = performRefresh(userAction).finally(() => {
       refreshPromise = null
     })
   }
@@ -148,12 +167,15 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return (await res.json()) as T
 }
 
+/** Background loads only read; anything else is the person doing something. */
+const changesSomething = (options: RequestInit) => (options.method ?? 'GET') !== 'GET'
+
 function doFetch(path: string, options: RequestInit): Promise<Response> {
   const headers = buildAuthHeaders(options.body != null)
   if (options.headers) {
     new Headers(options.headers).forEach((value, key) => headers.set(key, value))
   }
-  return fetch(`${API_BASE}${path}`, { ...options, headers })
+  return request(path, { ...options, headers }, changesSomething(options))
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -161,7 +183,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
   if (res.status === 401 && !isAuthEndpoint(path)) {
     try {
-      await refreshAccessToken()
+      await refreshAccessToken(changesSomething(options))
     } catch {
       throw new AuthError()
     }

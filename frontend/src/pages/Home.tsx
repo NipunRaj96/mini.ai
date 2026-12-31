@@ -30,6 +30,7 @@ import {
   type ResearchStepData,
   type Target,
 } from '../lib/chat'
+import { reopenOutage } from '../lib/outage'
 
 function optimisticUserMessage(content: string): ChatMessage {
   return {
@@ -215,7 +216,8 @@ export function Home() {
   useEffect(() => {
     listKeys()
       .then(setKeys)
-      .catch(() => setKeys([]))
+      // Unknown, not empty: a failed load must not tell someone to add keys they already have.
+      .catch(() => {})
     listConversations()
       .then(setConversations)
       .catch(() => setConversations([]))
@@ -364,6 +366,11 @@ export function Home() {
       setTargets((ts) => ts.filter((t) => t.kind === (next ? 'agent' : 'raw')))
       return next
     })
+  }
+
+  /** Service back: the keys load and Send works again. Still out: say so. */
+  function retryAfterOutage() {
+    listKeys().then(setKeys, reopenOutage)
   }
 
   async function handleSend(content: string, opts: SendOptions) {
@@ -596,6 +603,7 @@ export function Home() {
           synthesize={synthesize}
           onSynthesizeChange={setSynthesize}
           onSend={handleSend}
+          onSendDuringOutage={retryAfterOutage}
           skills={skills}
           agents={deployedAgents}
           onMentionAgent={handleMentionAgent}

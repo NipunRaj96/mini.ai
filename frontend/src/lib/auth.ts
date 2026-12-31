@@ -4,6 +4,7 @@
  * component; this just answers "who is signed in" and exposes the actions.
  */
 import { createContext, createElement, useContext, useEffect, useState, type ReactNode } from 'react'
+import { isOutage } from './outage'
 import { AuthError, apiFetch, clearTokens, getRefreshToken, refreshAccessToken, setTokens, type TokenPair } from './api'
 
 export interface User {
@@ -55,7 +56,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!cancelled) setUser(me)
           return
         } catch (err) {
-          if (err instanceof AuthError) return
+          // Session over, or the whole service is out: retrying won't change that.
+          if (err instanceof AuthError || isOutage()) return
         }
       }
     }

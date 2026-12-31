@@ -10,6 +10,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.config import get_settings
 from app.core.rate_limit import limiter
+from app.db.quota import add_usage_limit_handler
 from app.modules.actions.router import activity_router
 from app.modules.actions.router import router as actions_router
 from app.modules.agents.router import router as agents_router
@@ -68,6 +69,7 @@ app = FastAPI(
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+add_usage_limit_handler(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origins_list,

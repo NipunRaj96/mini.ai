@@ -5,6 +5,7 @@
  * its own fetch call, reusing api.ts's base URL, bearer token, error shape and
  * 401-refresh-retry building blocks instead of duplicating that logic.
  */
+import { reportResponse, reportUnreachable } from './outage'
 import { API_BASE, ApiError, AuthError, apiFetch, getAccessToken, refreshAccessToken } from './api'
 
 // Mirrors app/modules/docs/models.py's DocumentStatus enum values exactly.
@@ -43,8 +44,14 @@ function postFile(file: File, onProgress?: (percent: number) => void, signal?: A
     if (onProgress) {
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100))
     }
-    xhr.onload = () => resolve({ status: xhr.status, statusText: xhr.statusText, body: xhr.responseText })
-    xhr.onerror = () => reject(new Error('network error'))
+    xhr.onload = () => {
+      if (xhr.status === 503) void reportResponse(new Response(xhr.responseText, { status: 503 }), true)
+      resolve({ status: xhr.status, statusText: xhr.statusText, body: xhr.responseText })
+    }
+    xhr.onerror = () => {
+      void reportUnreachable(`${API_BASE}/health`, true)
+      reject(new Error('network error'))
+    }
     xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'))
     signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(form)
@@ -60,7 +67,7 @@ export async function uploadDocument(
 
   if (res.status === 401) {
     try {
-      await refreshAccessToken()
+      await refreshAccessToken(true)
     } catch {
       throw new AuthError()
     }

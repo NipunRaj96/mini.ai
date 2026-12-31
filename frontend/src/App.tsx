@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { OutageNotice } from './components/OutageNotice'
 import { AuthProvider } from './lib/auth'
 import { Login } from './pages/Login'
 import { Signup } from './pages/Signup'
@@ -19,6 +20,7 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <OutageNotice />
         <Suspense fallback={<div className="h-screen bg-canvas" />}>
         <Routes>
           <Route
